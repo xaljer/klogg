@@ -1,0 +1,47 @@
+name: "Create a package"
+description: "Creates a package from build output"
+runs:
+  using: "composite"
+  steps:
+    - name: package
+      if: ${{ matrix.config.cpack_gen }}
+      shell: bash
+      run: |
+        {
+          set -x
+          docker run -v "$KLOGG_WORKSPACE":/usr/local ${{ matrix.config.container }} /bin/bash -c "cd /usr/local/out/ci && ls packages 2>/dev/null; cpack -G ${{ matrix.config.cpack_gen }}; ls -l packages"
+          docker run --env KLOGG_VERSION=$KLOGG_VERSION -v "$KLOGG_WORKSPACE":/usr/local ${{ matrix.config.container }} /bin/bash -c "cd /usr/local/out/ci && mv ./packages/klogg-$KLOGG_VERSION.${{ matrix.config.package_suffix }} ./packages/klogg-$KLOGG_VERSION-${{ matrix.config.artifacts_id }}.${{ matrix.config.package_suffix }}"
+        } 2>&1 | tee "$KLOGG_WORKSPACE/docker-package.log"
+
+    - name: Check package
+      if: ${{ matrix.config.check_command }}
+      shell: sh
+      run: |
+        docker run --rm -v "$KLOGG_WORKSPACE/$KLOGG_BUILD_ROOT/packages":/usr/local ${{ matrix.config.check_container }} /bin/bash -c "${{ matrix.config.check_command }}"
+    
+    - name: Linux AppImage 
+      if: ${{ matrix.config.os == 'ubuntu_appimage' }}
+      shell: sh
+      run: |
+        # The script has to run from the build dir (it calls ninja install and
+        # writes appdir/packages relative to it), so it is addressed absolutely:
+        # the workspace root is mounted at /usr/local, not /usr/local/out.
+        docker run --device /dev/fuse --privileged --env KLOGG_VERSION=$KLOGG_VERSION -v "$KLOGG_WORKSPACE":/usr/local ${{ matrix.config.container }} /bin/bash -c "cd /usr/local/out/ci && bash /usr/local/build/package/linux/appimage/generate_appimage.sh" 2>&1 | tee -a "$KLOGG_WORKSPACE/docker-package.log"
+
+    - name: Copy sym
+      shell: sh
+      run: |
+        docker run -v "$KLOGG_WORKSPACE":/usr/local ${{ matrix.config.container }} /bin/bash -c "cd /usr/local/out/ci && if [ -f ./output/klogg.debug ]; then xz ./output/klogg.debug && mv ./output/klogg.debug.xz ./packages/klogg_${{ matrix.config.artifacts_id }}.debug.xz; else echo 'klogg.debug not found, skipping debug symbols packaging'; fi"
+        docker run -v "$KLOGG_WORKSPACE":/usr/local ${{ matrix.config.container }} /bin/bash -c "cd /usr/local/out/ci && cp ./output/klogg ./packages/klogg_${{ matrix.config.artifacts_id }}"
+
+    - name: Copy deps
+      if: ${{ matrix.config.os == 'ubuntu_appimage' }}
+      shell: sh
+      run: |
+        docker run -v "$KLOGG_WORKSPACE":/usr/local ${{ matrix.config.container }} /bin/bash -c "cd /usr/local && tar -cJf ./out/ci/packages/klogg_deps.tar.xz ./cpm_cache"
+    - name: Publish packaging log tail
+      if: failure()
+      uses: ./build/ci/actions/publish-log-tail
+      with:
+        log-file: docker-package.log
+        title: package (${{ matrix.config.artifacts_id }})

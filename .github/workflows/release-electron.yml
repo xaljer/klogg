@@ -1,0 +1,76 @@
+name: "Release Electron"
+
+# Manual only: publishes the Electron shell products from the last successful
+# Web and Electron CI run. The Qt packages are released by ci-release.yml.
+on:
+  workflow_dispatch:
+
+jobs:
+  release:
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      # gh resolves the repository from the git remote, so a checkout is
+      # required even though nothing is built here.
+      - uses: actions/checkout@v4
+
+      - name: Download Electron installer
+        uses: dawidd6/action-download-artifact@v6
+        with:
+          workflow: desktop-ci.yml
+          workflow_conclusion: success
+          name: klogg-electron-installer-x64
+          search_artifacts: true
+          path: electron-packages
+
+      - name: Download Electron portable package
+        continue-on-error: true
+        uses: dawidd6/action-download-artifact@v6
+        with:
+          workflow: desktop-ci.yml
+          workflow_conclusion: success
+          name: klogg-electron-portable-x64
+          search_artifacts: true
+          path: electron-packages
+
+      - name: Download Electron AppImage (22.04)
+        uses: dawidd6/action-download-artifact@v6
+        with:
+          workflow: desktop-ci.yml
+          workflow_conclusion: success
+          name: klogg-electron-appimage-jammy
+          search_artifacts: true
+          path: electron-appimages
+
+      - name: Download Electron AppImage (26.04)
+        uses: dawidd6/action-download-artifact@v6
+        with:
+          workflow: desktop-ci.yml
+          workflow_conclusion: success
+          name: klogg-electron-appimage-2604
+          search_artifacts: true
+          path: electron-appimages
+
+      - name: Display downloaded files
+        run: ls -l electron-packages electron-appimages
+
+      # gh replaces the third-party release action: no Node action, no
+      # repo_token input, and assets are overwritten by name.
+      - name: Publish Electron for Windows
+        env:
+          GH_TOKEN: ${{ secrets.KLOGG_GITHUB_TOKEN || github.token }}
+        run: |
+          tag=continuous-win
+          gh release view "$tag" >/dev/null 2>&1 \
+            || gh release create "$tag" --prerelease --title "$tag" --notes "continuous Windows build"
+          gh release upload "$tag" electron-packages/* --clobber
+
+      - name: Publish Electron for Linux
+        env:
+          GH_TOKEN: ${{ secrets.KLOGG_GITHUB_TOKEN || github.token }}
+        run: |
+          tag=continuous-linux
+          gh release view "$tag" >/dev/null 2>&1 \
+            || gh release create "$tag" --prerelease --title "$tag" --notes "continuous Linux build"
+          gh release upload "$tag" electron-appimages/* --clobber

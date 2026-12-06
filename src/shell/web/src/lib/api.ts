@@ -5,6 +5,7 @@ import type {
   FileInfo,
   HighlightRule,
   LineData,
+  PathStat,
   PatternInfo,
   QuickHighlighterDef,
   SearchResult,
@@ -133,6 +134,10 @@ export class ApiClient {
 
   listDirectory(path: string): Promise<BrowseResult> {
     return this.call<BrowseResult>('fs.list', { path });
+  }
+
+  statPath(path: string): Promise<PathStat> {
+    return this.call<PathStat>('fs.stat', { path });
   }
 
   reloadFile(fileId: number): Promise<FileInfo> {

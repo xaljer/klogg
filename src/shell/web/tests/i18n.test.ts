@@ -38,6 +38,10 @@ test('all referenced i18n keys exist in both languages', () => {
     for (const match of source.matchAll(/labelKey:\s*'([^']+)'/g)) {
       required.add(match[1]);
     }
+    // Notice keys are passed as the first argument of an explicit notify call.
+    for (const match of source.matchAll(/notify\.(?:success|warning|error)\(\s*'([^']+)'/g)) {
+      required.add(match[1]);
+    }
   }
 
   assert.deepEqual([...required].filter((key) => !zhKeys.has(key)).sort(), []);

@@ -624,6 +624,51 @@ RpcResponse RpcDispatcher::dispatch( const std::string& method, const std::strin
             } );
         }
 
+        if ( method == "fs.stat" ) {
+            const auto requested = params.at( "path" ).get<std::string>();
+            if ( requested.empty() ) {
+                return fail( 400, "InvalidArgument", "path is empty" );
+            }
+            const auto path = platform::paths::pathFromUtf8( requested );
+            if ( !pathAllowed( toUtf8( path ) ) ) {
+                return fail( 403, "Forbidden", "path is outside the configured root" );
+            }
+
+            std::error_code error;
+            const auto status = std::filesystem::status( path, error );
+            const auto type = status.type();
+            if ( type == std::filesystem::file_type::not_found ) {
+                return ok( {
+                    { "exists", false },
+                    { "isRegularFile", false },
+                    { "isDirectory", false },
+                    { "sizeBytes", int64_t{ 0 } },
+                } );
+            }
+            // Anything the platform cannot classify (a denied parent directory,
+            // a broken device) is not an answer about the path: let the caller
+            // report the real reason instead of claiming it does not exist.
+            if ( error || type == std::filesystem::file_type::none ) {
+                return fail( 403, "Forbidden", "cannot stat path" );
+            }
+
+            const bool regularFile = std::filesystem::is_regular_file( status );
+            auto size = int64_t{ 0 };
+            if ( regularFile ) {
+                const auto fileSize = std::filesystem::file_size( path, error );
+                if ( !error ) {
+                    size = static_cast<int64_t>( fileSize );
+                }
+            }
+
+            return ok( {
+                { "exists", true },
+                { "isRegularFile", regularFile },
+                { "isDirectory", std::filesystem::is_directory( status ) },
+                { "sizeBytes", size },
+            } );
+        }
+
         if ( method == "file.openUrl" ) {
             const auto url = params.at( "url" ).get<std::string>();
             if ( url.rfind( "https://", 0 ) == 0 ) {

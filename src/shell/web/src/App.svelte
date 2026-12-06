@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
 
-  import { ApiClient, ApiError } from './lib/api';
+  import { ApiClient } from './lib/api';
   import { EventStream, type StreamStatus } from './lib/sse';
   import type { ClientInfo, FileInfo, HighlightRule, QuickHighlighterDef, ServerEvent } from './lib/types';
   import { lastPath, loadRecent, rememberRecent } from './lib/storage';
@@ -15,7 +15,9 @@
     type HighlighterStore,
   } from './lib/highlighters';
   import { applyLocale, t } from './lib/i18n';
+  import { clearNotices, describeError, noticeSnapshot, notify, setNoticeDebug } from './lib/notice';
   import { isFavorite, loadFavorites, removeFavorite, toggleFavorite } from './lib/favorites';
+  import { checkLocalOpen } from './lib/open-guard';
   import { loadSession, saveSession } from './lib/session';
   import { loadTabNames, setTabName } from './lib/tab-names';
   import { reorderTabList } from './lib/tab-order';
@@ -42,6 +44,7 @@
   import ContextMenu from './components/ContextMenu.svelte';
   import CrawlerPane from './components/CrawlerPane.svelte';
   import FileBrowser from './components/FileBrowser.svelte';
+  import NoticeHost from './components/NoticeHost.svelte';
   import OpenLocationDialog from './components/OpenLocationDialog.svelte';
   import SettingsDialog from './components/SettingsDialog.svelte';
   import TabBar from './components/TabBar.svelte';
@@ -106,6 +109,7 @@
   let recorderCommands: RecorderCommand[] = [];
   let recorderBindings: Record<string, string> = {};
   applyLocale(settings.language);
+  setNoticeDebug(settings.showInternalNotices);
   let currentTheme: ThemeDefinition = resolveTheme(settings.theme);
   applyTheme(currentTheme);
   // The tab bar toggle advertises and switches to this theme, so its tooltip and
@@ -159,7 +163,6 @@
   let favorites = loadFavorites();
   let tabNames = loadTabNames();
   let availableEncodings: string[] = [];
-  let shellError = '';
   let sessionTimer: number | null = null;
 
   let contextMenu:
@@ -173,10 +176,6 @@
 
   $: activeTab = tabs.find((tab) => tab.id === activeId) ?? null;
   $: activePane = activeTab?.pane ?? null;
-
-  function messageOf(error: unknown): string {
-    return error instanceof ApiError ? `${error.code}: ${error.message}` : String(error);
-  }
 
   function basename(path: string): string {
     const parts = path.split(/[\\/]/);
@@ -267,6 +266,17 @@
       updateUrl(tabs.find((tab) => tab.id === id)?.path ?? null);
       persistSession();
     }
+  }
+
+  // An open the user asked for: a local path that is not a file any more is
+  // refused here instead of opening a tab that can only show the failure.
+  async function openUserPath(path: string): Promise<void> {
+    const check = await checkLocalOpen(api, path);
+    if (!check.ok) {
+      notify.error(check.key, check.vars);
+      return;
+    }
+    openPath(path);
   }
 
   function openPath(
@@ -421,7 +431,7 @@
       try {
         document.execCommand('copy');
       } catch {
-        shellError = $t('app.copyFailed');
+        notify.error('app.copyFailed');
       }
       area.remove();
     }
@@ -454,10 +464,10 @@
         defaultPath: dialogDirectory(activeTab?.path ?? lastPath()),
       });
       for (const file of files) {
-        openPath(file);
+        await openUserPath(file);
       }
     } catch (error) {
-      shellError = messageOf(error);
+      notify.error('app.openDialogFailed', { reason: describeError(error) });
     }
   }
 
@@ -482,7 +492,7 @@
         tab.pane?.refreshHighlights?.();
       }
     } catch (error) {
-      shellError = messageOf(error);
+      notify.error('app.settingsSaveFailed', { reason: describeError(error) });
     }
   }
 
@@ -519,7 +529,7 @@
       }
       recorderBindings = next;
     } catch (error) {
-      shellError = messageOf(error);
+      notify.error('app.settingsSaveFailed', { reason: describeError(error) });
     }
   }
 
@@ -535,18 +545,17 @@
       await api.setRecorderCommands(detail.recorderCommands);
       recorderCommands = detail.recorderCommands;
     } catch (error) {
-      shellError = messageOf(error);
+      notify.error('app.settingsSaveFailed', { reason: describeError(error) });
     }
     settings = detail.settings;
     highlightStore = detail.highlightStore;
     quickDefs = detail.quickDefs;
     applyLocale(settings.language);
+    setNoticeDebug(settings.showInternalNotices);
     currentTheme = resolveTheme(settings.theme);
     applyTheme(currentTheme);
     recentFiles = loadRecent(settings.recentLimit);
-    for (const tab of tabs) {
-      tab.pane?.clearMessages?.();
-    }
+    clearNotices();
     saveSettings(settings);
     saveHighlighterStore(highlightStore);
     saveQuickDefs(quickDefs);
@@ -589,7 +598,7 @@
       const { path } = await api.saveTempText(text);
       openPath(path);
     } catch (error) {
-      shellError = $t('app.clipboardFailed', { reason: messageOf(error) });
+      notify.error('app.clipboardFailed', { reason: describeError(error) });
     }
   }
 
@@ -599,12 +608,12 @@
         ? await desktop.readClipboard()
         : await navigator.clipboard.readText();
       if (!text || !text.trim()) {
-        shellError = $t('app.clipboardEmpty');
+        notify.warning('app.clipboardEmpty');
         return;
       }
       await applyClipboardText(text);
     } catch (error) {
-      shellError = $t('app.clipboardFailed', { reason: messageOf(error) });
+      notify.error('app.clipboardFailed', { reason: describeError(error) });
     }
   }
 
@@ -650,7 +659,7 @@
     event.preventDefault();
     disarmClipboardPaste();
     if (!text.trim()) {
-      shellError = $t('app.clipboardEmpty');
+      notify.warning('app.clipboardEmpty');
       return;
     }
     void applyClipboardText(text);
@@ -1041,7 +1050,7 @@
       window.addEventListener('beforeunload', persistSession);
     } catch (error) {
       connection = 'closed';
-      shellError = messageOf(error);
+      notify.error('app.connectFailed', { reason: describeError(error) });
     }
   });
 
@@ -1068,7 +1077,7 @@
         activeTabId: activeId,
         tabs: tabs.map((tab) => ({ id: tab.id, path: tab.path, title: tab.title })),
         browserOpen,
-        shellError,
+        notices: noticeSnapshot(),
       };
     },
     get tabs() {
@@ -1128,12 +1137,7 @@
     />
   {/if}
 
-  {#if shellError}
-    <div class="error-banner">
-      <span>{shellError}</span>
-      <button class="ghost" on:click={() => (shellError = '')}>×</button>
-    </div>
-  {/if}
+  <NoticeHost />
 
   {#if tabs.length}
     {#each tabs as tab (tab.id)}
@@ -1172,11 +1176,6 @@
           on:requestClose={() => void closeTab(tab.id)}
           on:favoriteToggle={(event) => toggleCurrentFavorite(event.detail)}
           on:fontSizeChange={(event) => changeFontSize(event.detail)}
-          on:error={(event) => {
-            if (tabs.length === 1) {
-              shellError = event.detail;
-            }
-          }}
         />
       </div>
     {/each}
@@ -1229,7 +1228,7 @@
             <div class="empty-recent-title">{$t('favorites.title')}</div>
             {#each favorites as favorite (favorite)}
               <div class="favorite-row">
-                <button class="recent-item favorite-item" on:click={() => openPath(favorite)} title={favorite}>
+                <button class="recent-item favorite-item" on:click={() => void openUserPath(favorite)} title={favorite}>
                   <span class="favorite-star">★</span>
                   <span class="favorite-labels">
                     <span class="favorite-name">{basename(favorite)}</span>
@@ -1249,7 +1248,7 @@
           <div class="empty-recent">
             <div class="empty-recent-title">{$t('app.welcome.recent')}</div>
             {#each recentFiles as recent}
-              <button class="recent-item" on:click={() => openPath(recent)} title={recent}>
+              <button class="recent-item" on:click={() => void openUserPath(recent)} title={recent}>
                 {recent}
               </button>
             {/each}
@@ -1260,7 +1259,7 @@
           {#if recentFiles.length}
             <div class="empty-recent-title">{$t('app.welcome.recent')}</div>
             {#each recentFiles as recent}
-              <button class="recent-item" on:click={() => openPath(recent)} title={recent}>
+              <button class="recent-item" on:click={() => void openUserPath(recent)} title={recent}>
                 {recent}
               </button>
             {/each}
@@ -1273,7 +1272,7 @@
           {#if favorites.length}
             {#each favorites as favorite (favorite)}
               <div class="favorite-row">
-                <button class="recent-item favorite-item" on:click={() => openPath(favorite)} title={favorite}>
+                <button class="recent-item favorite-item" on:click={() => void openUserPath(favorite)} title={favorite}>
                   <span class="favorite-star">★</span>
                   <span class="favorite-labels">
                     <span class="favorite-name">{basename(favorite)}</span>
@@ -1359,6 +1358,7 @@
 
 {#if locationOpen}
   <OpenLocationDialog
+    {api}
     initial={locationInitial}
     on:close={() => (locationOpen = false)}
     on:open={(event) => {

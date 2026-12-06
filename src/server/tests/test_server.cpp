@@ -452,6 +452,45 @@ TEST_CASE( "server: root allowlist", "[server]" )
     REQUIRE( outsideListing.body[ "error" ][ "code" ] == "Forbidden" );
 }
 
+TEST_CASE( "server: fs.stat describes a path without opening it", "[server]" )
+{
+    TempDir directory;
+    const auto root = directory.path / "root";
+    std::filesystem::create_directories( root / "nested" );
+    const auto log = writeLog( root, "present.log", 5 );
+    const auto outside = writeLog( directory.path, "outside.log", 5 );
+
+    server::ServerOptions options;
+    options.root = root;
+    TestServer testServer( options );
+    auto client = makeClient( testServer.port );
+    const auto clientId = connectClient( *client );
+
+    const auto present = post( *client, "fs.stat", { { "path", log.string() } }, clientId );
+    REQUIRE( present.status == 200 );
+    REQUIRE( present.body[ "value" ][ "exists" ].get<bool>() );
+    REQUIRE( present.body[ "value" ][ "isRegularFile" ].get<bool>() );
+    REQUIRE_FALSE( present.body[ "value" ][ "isDirectory" ].get<bool>() );
+    REQUIRE( present.body[ "value" ][ "sizeBytes" ].get<long long>() > 0 );
+
+    const auto folder
+        = post( *client, "fs.stat", { { "path", ( root / "nested" ).string() } }, clientId );
+    REQUIRE( folder.status == 200 );
+    REQUIRE( folder.body[ "value" ][ "exists" ].get<bool>() );
+    REQUIRE( folder.body[ "value" ][ "isDirectory" ].get<bool>() );
+    REQUIRE_FALSE( folder.body[ "value" ][ "isRegularFile" ].get<bool>() );
+
+    const auto missing
+        = post( *client, "fs.stat", { { "path", ( root / "gone.log" ).string() } }, clientId );
+    REQUIRE( missing.status == 200 );
+    REQUIRE_FALSE( missing.body[ "value" ][ "exists" ].get<bool>() );
+    REQUIRE_FALSE( missing.body[ "value" ][ "isRegularFile" ].get<bool>() );
+
+    const auto forbidden = post( *client, "fs.stat", { { "path", outside.string() } }, clientId );
+    REQUIRE( forbidden.status == 403 );
+    REQUIRE( forbidden.body[ "error" ][ "code" ] == "Forbidden" );
+}
+
 TEST_CASE( "server: handles belong to the creating client", "[server]" )
 {
     TempDir directory;

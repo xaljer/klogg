@@ -2,9 +2,9 @@
   import { createEventDispatcher, onDestroy, onMount } from 'svelte';
 
   import type { ApiClient } from '../lib/api';
-  import { ApiError } from '../lib/api';
   import type {
     ArchiveEntry,
+    EngineErrorPayload,
     FileInfo,
     FileReindexedPayload,
     HighlightRule,
@@ -19,6 +19,7 @@
     ServerEvent,
   } from '../lib/types';
   import { t } from '../lib/i18n';
+  import { describeError, noticeSnapshot, notify } from '../lib/notice';
   import { toHtmlColor } from '../lib/highlighters';
   import {
     applyColorLabel as applyColorLabelToSlots,
@@ -110,7 +111,6 @@
     fontSizeChange: number;
     bindRecorder: { path: string; name: string };
     manageRecorder: void;
-    error: string;
   }>();
 
   const SPLIT_KEY = 'klogg.web.split';
@@ -162,7 +162,8 @@
   let follow = false;
   let wrap = false;
   let busy = false;
-  let errorMessage = '';
+  // The empty state offers another file only after a failed open; the failure itself is a notice.
+  let openFailed = false;
   let statusMessage = '';
   let encodings: string[] = [];
   let indexingProgress: number | null = null;
@@ -196,6 +197,9 @@
   // revision, so a later reload that does not ask for it cannot inherit it.
   let keepWindowRevision = -1;
   let viewSearchId: number | null = null;
+  // Searches the server still holds for this pane but no view shows any more.
+  // They stay readable until both views have switched to another result set.
+  const retiredSearchIds = new Set<number>();
   let chips: SearchChip[] = [];
   let chipSeq = 1;
   let lastColorLabel = -1;
@@ -291,10 +295,6 @@
     firstLine = maxFirstLine;
   }
 
-  function messageOf(error: unknown): string {
-    return error instanceof ApiError ? `${error.code}: ${error.message}` : String(error);
-  }
-
   function clamp(value: number, min: number, max: number): number {
     return Math.min(Math.max(value, min), max);
   }
@@ -324,10 +324,33 @@
   }
 
   /**
+   * Retires a search the views are about to stop showing. Cancelling it right
+   * away is what made every read still in flight fail with SearchCancelled, so
+   * it is cancelled only once neither view can read it.
+   */
+  function retireSearch(id: number | null): void {
+    if (id !== null) {
+      retiredSearchIds.add(id);
+    }
+  }
+
+  /** Cancels the retired searches no view can read any more. */
+  function cancelDetachedSearches(): void {
+    for (const id of [...retiredSearchIds]) {
+      if (id === searchId || id === viewSearchId) {
+        continue;
+      }
+      retiredSearchIds.delete(id);
+      api.cancelSearch(id).catch(() => {});
+    }
+  }
+
+  /**
    * Reloads the filtered projection. `keepWindow` asks the search view to stay
    * where it is; without it the view re-anchors on the shared cursor.
    */
   function reloadProjection(keepWindow: boolean): void {
+    cancelDetachedSearches();
     keepWindowRevision = keepWindow ? projectionRevision + 1 : -1;
     projectionRevision += 1;
   }
@@ -347,7 +370,7 @@
       });
       reloadProjection(keepWindow);
     } catch (error) {
-      errorMessage = messageOf(error);
+      notify.internal(error, 'search.setVisibility');
     }
   }
 
@@ -363,7 +386,7 @@
       frameRevision += 1;
       reloadProjection(false);
     } catch (error) {
-      errorMessage = messageOf(error);
+      notify.internal(error, 'file.info');
     }
   }
 
@@ -386,7 +409,7 @@
       // The marks/matches union in the filtered view depends on this set.
       reloadProjection(keepWindow);
     } catch (error) {
-      errorMessage = messageOf(error);
+      notify.internal(error, 'marks.list');
     }
   }
 
@@ -451,7 +474,7 @@
         recorderBusy = false;
         recorderProcessId = null;
         if (status.state === 'error') {
-          errorMessage = $t('crawler.recorderFailed', {
+          notify.error('crawler.recorderFailed', {
             reason: status.error || `exit ${status.exitCode}`,
           });
           statusMessage = '';
@@ -467,7 +490,7 @@
         recorderRunning = false;
         recorderBusy = false;
         recorderProcessId = null;
-        errorMessage = $t('crawler.recorderFailed', { reason: messageOf(error) });
+        notify.error('crawler.recorderFailed', { reason: describeError(error) });
         statusMessage = '';
       }
     }, 1000);
@@ -483,7 +506,7 @@
       try {
         await api.stopRecorder(recorderProcessId);
       } catch (error) {
-        errorMessage = $t('crawler.recorderFailed', { reason: messageOf(error) });
+        notify.error('crawler.recorderFailed', { reason: describeError(error) });
         recorderBusy = false;
         statusMessage = '';
       }
@@ -514,7 +537,7 @@
       statusMessage = $t('crawler.recorderStarted', { name: command.name });
       startRecorderPolling(started.processId);
     } catch (error) {
-      errorMessage = $t('crawler.recorderFailed', { reason: messageOf(error) });
+      notify.error('crawler.recorderFailed', { reason: describeError(error) });
       statusMessage = '';
     } finally {
       recorderBusy = false;
@@ -588,7 +611,7 @@
       return;
     }
     const id = fileInfo.fileId;
-    const oldSearch = searchId;
+    retireSearch(searchId);
     fileInfo = null;
     totalLines = 0;
     currentLine = null;
@@ -606,9 +629,6 @@
     selectionText = '';
     selectionRange = '';
     selectionTime = null;
-    if (oldSearch !== null) {
-      api.cancelSearch(oldSearch).catch(() => {});
-    }
     try {
       await api.closeFile(id);
     } catch {
@@ -720,7 +740,7 @@
       chips,
       liveSearch,
       marks: [...marks],
-      errorMessage,
+      notices: noticeSnapshot(),
       statusMessage,
       selectionText,
       selectionRange,
@@ -813,7 +833,7 @@
       return;
     }
     busy = true;
-    errorMessage = '';
+    openFailed = false;
     statusMessage = $t('crawler.opening');
     openingFileId = null;
     indexingProgress = null;
@@ -891,9 +911,9 @@
       openingFileId = null;
       indexingProgress = null;
       stopRequested = false;
-      errorMessage = messageOf(error);
+      openFailed = true;
       statusMessage = '';
-      dispatch('error', errorMessage);
+      notify.error('crawler.openFailed', { reason: describeError(error) });
     } finally {
       busy = false;
     }
@@ -943,7 +963,7 @@
       }
       statusMessage = $t('crawler.reloadedLines', { count: info.totalLines.toLocaleString() });
     } catch (error) {
-      errorMessage = messageOf(error);
+      notify.error('crawler.reloadFailed', { reason: describeError(error) });
     } finally {
       busy = false;
     }
@@ -966,7 +986,6 @@
       return;
     }
     busy = true;
-    errorMessage = '';
     statusMessage = $t('crawler.switchingEncoding', { encoding });
     try {
       await api.setEncoding(fileInfo.fileId, encoding);
@@ -977,7 +996,7 @@
         currentLine = totalLines > 0 ? totalLines - 1 : null;
       }
       if (searchId !== null) {
-        await api.cancelSearch(searchId).catch(() => {});
+        retireSearch(searchId);
         searchId = null;
         searchedToLine = 0;
         viewSearchId = null;
@@ -990,7 +1009,7 @@
       reloadProjection(false);
       statusMessage = $t('crawler.encodingChanged', { encoding: info.encoding.name });
     } catch (error) {
-      errorMessage = messageOf(error);
+      notify.error('crawler.encodingFailed', { reason: describeError(error) });
       statusMessage = '';
     } finally {
       busy = false;
@@ -1010,7 +1029,7 @@
       indexingProgress = null;
       statusMessage = $t('crawler.stopRequested');
     } catch (error) {
-      errorMessage = messageOf(error);
+      notify.error('crawler.stopFailed', { reason: describeError(error) });
     }
   }
 
@@ -1056,7 +1075,7 @@
         statusMessage = $t('crawler.noMarkAfter');
       }
     } catch (error) {
-      errorMessage = messageOf(error);
+      notify.error('crawler.markNavFailed', { reason: describeError(error) });
     }
   }
 
@@ -1073,7 +1092,7 @@
         statusMessage = $t('crawler.noMarkBefore');
       }
     } catch (error) {
-      errorMessage = messageOf(error);
+      notify.error('crawler.markNavFailed', { reason: describeError(error) });
     }
   }
 
@@ -1150,7 +1169,7 @@
         lines = result.matches;
         matchCache.set(page, lines);
       } catch (error) {
-        errorMessage = messageOf(error);
+        notify.internal(error, 'search.matches');
         return null;
       }
     }
@@ -1362,25 +1381,33 @@
       liveSearchPending = true;
       return;
     }
-    errorMessage = '';
     statusMessage = '';
 
     try {
       if (!live && !search.chipMode) {
         const validation = await api.validatePattern(search.expression, search.regex);
         if (!validation.valid) {
-          errorMessage = validation.error || $t('crawler.invalidPattern');
+          if (validation.error) {
+            notify.warning('crawler.invalidPatternReason', { reason: validation.error });
+          } else {
+            notify.warning('crawler.invalidPattern');
+          }
           return;
         }
       }
 
       if (!live && searchId !== null) {
-        await api.cancelSearch(searchId).catch(() => {});
+        // Both views keep showing this result set until the new search is
+        // ready, so stop it without destroying it.
+        retireSearch(searchId);
+        if (searchRunning) {
+          await api.interruptSearch(searchId).catch(() => {});
+        }
       }
 
       const fromLine = search.fromLine;
       if (!live && fromLine !== null && totalLines > 0 && fromLine >= totalLines) {
-        errorMessage = $t('crawler.searchFromOutOfRange');
+        notify.warning('crawler.searchFromOutOfRange');
         return;
       }
       if (
@@ -1393,7 +1420,7 @@
         search.toLine = searchToLine;
       }
       if (fromLine !== null && search.toLine !== null && fromLine > search.toLine) {
-        errorMessage = $t('crawler.searchFromAfterTo');
+        notify.warning('crawler.searchFromAfterTo');
         return;
       }
 
@@ -1417,7 +1444,8 @@
           startSearchPolling(previousSearchId);
           return;
         } catch {
-          await api.cancelSearch(previousSearchId).catch(() => {});
+          // The views still read this result set until the full run is ready.
+          retireSearch(previousSearchId);
         }
       }
 
@@ -1440,6 +1468,7 @@
         }
       }
       searchId = result.searchId;
+      cancelDetachedSearches();
       searchedToLine = scanEnd;
       matchCache.clear();
       searchRunning = true;
@@ -1452,7 +1481,12 @@
       statusMessage = '';
       startSearchPolling(result.searchId);
     } catch (error) {
-      errorMessage = messageOf(error);
+      // A live refresh runs on its own; only a search the user started is theirs to fix.
+      if (live) {
+        notify.internal(error, 'search.run (live refresh)');
+      } else {
+        notify.error('crawler.searchFailed', { reason: describeError(error) });
+      }
       searchRunning = false;
       liveRefreshInFlight = false;
       liveSearchPending = false;
@@ -1529,9 +1563,7 @@
     activePattern = '';
     executedSearch = null;
     stopSearchPolling();
-    if (searchId !== null) {
-      await api.cancelSearch(searchId).catch(() => {});
-    }
+    retireSearch(searchId);
     searchId = null;
     searchedToLine = 0;
     viewSearchId = null;
@@ -1606,7 +1638,7 @@
       await writeRichText(result.html, result.text);
       statusMessage = $t('crawler.copied');
     } catch {
-      errorMessage = $t('crawler.copyFailed');
+      notify.error('crawler.copyFailed');
     }
   }
 
@@ -1628,7 +1660,7 @@
         document.execCommand('copy');
         statusMessage = $t('crawler.copied');
       } catch {
-        errorMessage = $t('crawler.copyFailed');
+        notify.error('crawler.copyFailed');
       }
       area.remove();
     }
@@ -1657,7 +1689,7 @@
       statusMessage = result.saved ? $t('crawler.saved') : '';
     } catch (error) {
       statusMessage = '';
-      errorMessage = $t('crawler.saveFailed', { reason: messageOf(error) });
+      notify.error('crawler.saveFailed', { reason: describeError(error) });
     }
   }
 
@@ -1765,7 +1797,7 @@
         await addMarksChunked(api, fileInfo.fileId, unique);
       }
     } catch (error) {
-      errorMessage = messageOf(error);
+      notify.error('crawler.markFailed', { reason: describeError(error) });
       await refreshMarks();
     }
   }
@@ -2330,9 +2362,13 @@
         break;
       }
       case 'engine.error': {
-        const payload = event.payload as { fileId: number; message: string };
+        const payload = event.payload as EngineErrorPayload;
         if (fileInfo && payload.fileId === fileInfo.fileId) {
-          errorMessage = payload.message;
+          if (payload.kind === 'tooLongLines') {
+            notify.warning('crawler.tooLongLines');
+          } else {
+            notify.internal(payload.message, 'engine.error');
+          }
         }
         break;
       }
@@ -2463,11 +2499,6 @@
       firstLine = clamp(target - visibleRows + 1, 0, maxFirstLine);
     }
     viewportRef?.selectLine?.(target);
-  }
-
-  export function clearMessages(): void {
-    statusMessage = '';
-    errorMessage = '';
   }
 
   export function focusSearch(): void {
@@ -2610,13 +2641,6 @@
     }}
   />
 
-  {#if errorMessage}
-    <div class="error-banner">
-      <span>{errorMessage}</span>
-      <button class="ghost" on:click={() => (errorMessage = '')}>×</button>
-    </div>
-  {/if}
-
   <div class="workspace" bind:this={workspaceEl}>
     <div class="main-pane" style={`flex:0 0 ${splitBasis(mainPercent)}`}>
       {#if archiveFiles}
@@ -2683,7 +2707,6 @@
               void toggleMarks([event.detail], 'main');
             }}
             on:contextMenu={(event) => openLogContext({ ...event.detail, source: 'main' })}
-            on:error={(event) => (errorMessage = event.detail)}
           />
           <Overview
             {api}
@@ -2702,7 +2725,7 @@
           <div class="empty-logo">klogg</div>
           <h2>{busy ? $t('crawler.emptyOpening') : $t('crawler.emptyNoFile')}</h2>
           <p>{path || $t('crawler.emptyChoose')}</p>
-          {#if errorMessage}
+          {#if openFailed}
             <button class="primary" on:click={() => dispatch('requestOpen')}>
               {$t('crawler.emptyReselect')}
             </button>

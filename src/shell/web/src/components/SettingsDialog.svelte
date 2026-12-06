@@ -352,6 +352,10 @@
               <input type="checkbox" bind:checked={localSettings.restoreSession} />
             </label>
             <label class="settings-row">
+              <span>{$t('settings.showInternalNotices')}</span>
+              <input type="checkbox" bind:checked={localSettings.showInternalNotices} />
+            </label>
+            <label class="settings-row">
               <span>{$t('settings.language')}</span>
               <select bind:value={localSettings.language}>
                 {#each languageOptions as option}

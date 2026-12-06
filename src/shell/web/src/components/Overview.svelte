@@ -4,6 +4,7 @@
   import type { Palette } from '../lib/theme';
   import type { ApiClient } from '../lib/api';
   import { LineFlagEvent, LineFlagMark, LineFlagMatch } from '../lib/types';
+  import { notify } from '../lib/notice';
 
   export let api: ApiClient;
   export let fileId: number | null = null;
@@ -59,8 +60,9 @@
       sampleLines = unique;
       flags = result.flags;
       draw();
-    } catch {
+    } catch (loadError) {
       if (seq === requestSeq) {
+        notify.internal(loadError, 'overview.flags');
         flags = [];
         sampleLines = [];
         draw();

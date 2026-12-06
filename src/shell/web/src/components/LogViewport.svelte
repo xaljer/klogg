@@ -1,11 +1,11 @@
 <script lang="ts">
   import { createEventDispatcher, onMount, tick } from 'svelte';
   import { t } from '../lib/i18n';
+  import { notify } from '../lib/notice';
   import { Terminal } from '@xterm/xterm';
   import { FitAddon } from '@xterm/addon-fit';
   import '@xterm/xterm/css/xterm.css';
 
-  import { ApiError } from '../lib/api';
   import type { ApiClient } from '../lib/api';
   import { RowSelectionController } from '../lib/selection/selection-controller';
   import type { SelectionSurface } from '../lib/selection/selection-surface';
@@ -83,7 +83,6 @@ import { viewportWindow } from '../lib/viewport-fetch';
     markToggle: number;
     fontSizeChange: number;
     contextMenu: SelectionContextRequest;
-    error: string;
     ready: void;
   }>();
 
@@ -114,7 +113,6 @@ import { viewportWindow } from '../lib/viewport-fetch';
   let loadingVisible = false;
   let hasRendered = false;
   let loadingTimer = 0;
-  let errorText = '';
   let requestSeq = 0;
   let renderFrame = 0;
   let resizeRenderTimer = 0;
@@ -1143,7 +1141,6 @@ import { viewportWindow } from '../lib/viewport-fetch';
     const seq = ++requestSeq;
     const renderStartedAt = performance.now();
     setLoading(true);
-    errorText = '';
 
     const options: Record<string, unknown> = {
       wrapColumns: wrapCells,
@@ -1196,8 +1193,7 @@ import { viewportWindow } from '../lib/viewport-fetch';
       const sampleMs = performance.now() - renderStartedAt;
       renderCostMs = renderCostMs > 0 ? renderCostMs * 0.7 + sampleMs * 0.3 : sampleMs;
       setLoading(false);
-      errorText = error instanceof ApiError ? error.message : String(error);
-      dispatch('error', errorText);
+      notify.internal(error, 'render.viewport');
       return null;
     }
   }
@@ -1569,10 +1565,6 @@ import { viewportWindow } from '../lib/viewport-fetch';
   {#if loadingVisible}
     <div class="viewport-loading">{$t('logView.loading')}</div>
   {/if}
-  {#if errorText}
-    <div class="viewport-loading" style="color:var(--red)">{errorText}</div>
-  {/if}
-
   {#if !wrap}
     <div class="hscroll">
       <span>{$t('logView.column')}</span>

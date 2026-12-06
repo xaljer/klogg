@@ -3,6 +3,7 @@
   import { t } from '../lib/i18n';
   import type { ApiClient } from '../lib/api';
   import { ApiError } from '../lib/api';
+  import { checkLocalOpen } from '../lib/open-guard';
   import type { RecorderCommand } from '../lib/settings';
   import type { BrowseEntry } from '../lib/types';
   
@@ -99,7 +100,7 @@
     }
   }
 
-  function openFile(target: string): void {
+  async function openFile(target: string): Promise<void> {
     const filePath = target.trim();
     if (!filePath) {
       return;
@@ -110,10 +111,16 @@
     }
     actionError = '';
     if (selectedRecorderCommand) {
+      // The recorder writes the target, so it does not have to exist yet.
       dispatch('openWithRecorder', { path: filePath, command: selectedRecorderCommand });
-    } else {
-      dispatch('open', filePath);
+      return;
     }
+    const check = await checkLocalOpen(api, filePath);
+    if (!check.ok) {
+      actionError = $t(check.key, check.vars);
+      return;
+    }
+    dispatch('open', filePath);
   }
 
   function activate(entry: BrowseEntry): void {
@@ -121,7 +128,7 @@
       void load(entry.path);
     } else {
       selected = entry.path;
-      openFile(entry.path);
+      void openFile(entry.path);
     }
   }
 
@@ -141,7 +148,7 @@
 
   function openSelected(): void {
     if (selected) {
-      openFile(selected);
+      void openFile(selected);
     }
   }
 
@@ -164,7 +171,7 @@
   }
 
   function openUrl(): void {
-    openFile(urlInput);
+    void openFile(urlInput);
   }
 
   function matchesQuery(value: string, query: string): boolean {
@@ -225,6 +232,9 @@
     {#if source === 'all'}
       <div class="file-source-body">
         <p class="file-source-hint">{$t('fileBrowser.allHint')}</p>
+        {#if actionError}
+          <div class="file-empty error">{actionError}</div>
+        {/if}
         {#if favorites.length || recentFiles.length || recorderCommands.length}
           <div class="file-source-search">
             <input
@@ -240,7 +250,7 @@
             <div class="file-source-section">
               <div class="file-source-title">{$t('favorites.title')}</div>
               {#each filteredFavorites as favorite (favorite)}
-                <button class="file-source-row" title={favorite} on:click={() => openFile(favorite)}>
+                <button class="file-source-row" title={favorite} on:click={() => void openFile(favorite)}>
                   <span class="file-source-primary">★ {basename(favorite)}</span>
                   <span class="file-source-secondary">{favorite}</span>
                 </button>
@@ -252,7 +262,7 @@
             <div class="file-source-section">
               <div class="file-source-title">{$t('app.welcome.recent')}</div>
               {#each filteredRecent as recent (recent)}
-                <button class="file-source-row" title={recent} on:click={() => openFile(recent)}>
+                <button class="file-source-row" title={recent} on:click={() => void openFile(recent)}>
                   <span class="file-source-primary">{basename(recent)}</span>
                   <span class="file-source-secondary">{recent}</span>
                 </button>
@@ -281,6 +291,9 @@
       </div>
     {:else if source === 'latest'}
       <div class="file-source-body">
+        {#if actionError}
+          <div class="file-empty error">{actionError}</div>
+        {/if}
         {#if recentFiles.length}
           <div class="file-source-search">
             <input
@@ -293,7 +306,7 @@
           </div>
           {#if filteredRecent.length}
             {#each filteredRecent as recent (recent)}
-              <button class="file-source-row" title={recent} on:click={() => openFile(recent)}>
+              <button class="file-source-row" title={recent} on:click={() => void openFile(recent)}>
                 <span class="file-source-primary">{basename(recent)}</span>
                 <span class="file-source-secondary">{recent}</span>
               </button>
@@ -307,6 +320,9 @@
       </div>
     {:else if source === 'favorites'}
       <div class="file-source-body">
+        {#if actionError}
+          <div class="file-empty error">{actionError}</div>
+        {/if}
         {#if favorites.length}
           <div class="file-source-search">
             <input
@@ -319,7 +335,7 @@
           </div>
           {#if filteredFavorites.length}
             {#each filteredFavorites as favorite (favorite)}
-              <button class="file-source-row" title={favorite} on:click={() => openFile(favorite)}>
+              <button class="file-source-row" title={favorite} on:click={() => void openFile(favorite)}>
                 <span class="file-source-primary">★ {basename(favorite)}</span>
                 <span class="file-source-secondary">{favorite}</span>
               </button>

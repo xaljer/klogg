@@ -62,6 +62,7 @@ root). They all drive `CMakePresets.json`, and every build tree lands under `out
 | `build\core.cmd` | Build only the Qt-free core (engine + Core API), the HTTP server and their tests. |
 | `build\core-clang.cmd` | Compile that core with clang-cl instead of MSVC (needs LLVM on `PATH`). |
 | `build\all.cmd` | Build the Qt GUI, the HTTP server and all test suites. |
+| `build\pack-unpacked.cmd` | Build the Web UI and the server, then pack the Electron shell up to `out/release/electron/win-unpacked` (no installer, no zip). |
 | `tests\run.cmd` | Generate the test fixtures, then run every test suite (offscreen Qt). |
 | `package_release.cmd` | Assemble a portable release under `release/`. |
 
@@ -328,6 +329,9 @@ resources, then writes `out/release/electron/klogg-<version>-setup.exe`. `npm ru
 adds `klogg-<version>-win.zip`. `npm run pack` stops after
 `out/release/electron/win-unpacked`, which is the fastest loop for manual testing: replace
 `resources/web` there and restart.
+
+`build\pack-unpacked.cmd` chains the three steps (Web UI build, server build, `npm run pack`)
+into one command with the same unpacked-only result.
 
 See `src/shell/electron/README.md` for server mode and token details, and
 `docs/architecture/electron-packaging.md` for the packaging design.

@@ -144,6 +144,13 @@ export interface BrowseEntry {
   sizeBytes: number;
 }
 
+export interface PathStat {
+  exists: boolean;
+  isRegularFile: boolean;
+  isDirectory: boolean;
+  sizeBytes: number;
+}
+
 export interface BrowseResult {
   path: string;
   parent: string | null;

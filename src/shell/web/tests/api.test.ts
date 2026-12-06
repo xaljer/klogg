@@ -33,6 +33,21 @@ test('API requests omit authorization when no token is configured', async () => 
   assert.equal(authorization, undefined);
 });
 
+test('fs.stat posts the path', async () => {
+  let url = '';
+  let body = '';
+  globalThis.fetch = async (input, init) => {
+    url = String(input);
+    body = String(init?.body ?? '');
+    return new Response(JSON.stringify({ ok: true, value: {} }), { status: 200 });
+  };
+
+  await new ApiClient().statPath('D:\\logs\\app.log');
+
+  assert.equal(url, '/api/fs.stat');
+  assert.deepEqual(JSON.parse(body), { path: 'D:\\logs\\app.log' });
+});
+
 test('search.extend posts the search id and exclusive end line', async () => {
   let url = '';
   let body = '';

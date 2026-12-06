@@ -38,6 +38,7 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
     virtualHeightFor,
   } from '../lib/virtual-scroll';
   import { keepsWindow, planReload } from '../lib/projection-reload';
+  import { notify } from '../lib/notice';
 
   export let api: ApiClient;
   export let fileId: number | null = null;
@@ -96,7 +97,6 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
   let rows: { num: number; text: string; flags: number }[] = [];
   let allMarks: number[] = [];
   let loading = false;
-  let error = '';
   // The row this view paints as current. Unlike the pane's shared cursor it is
   // this view's own selection, the way AbstractLogView::selection_ is: reloads
   // reset it, and the pane tells it where to reopen via repositionLine.
@@ -484,7 +484,7 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
   /**
    * Loading the count and the window is a pair of round trips, and a search that
    * replaced the previous one invalidates both: a stale answer must not publish
-   * its rows, and its failure must not replace a newer result with an error.
+   * its rows, and its failure must not be reported on top of a newer result.
    */
   async function loadCount(): Promise<void> {
     const seq = ++countSeq;
@@ -501,12 +501,10 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
       selectedLine = -1;
       clearRowSelection();
       loading = false;
-      error = '';
       return;
     }
 
     loading = true;
-    error = '';
     // A mark toggled or a live refresh keeps the result set: only the row flags
     // and the marks/matches union move, so the rows and the scroll position
     // stay, the way the desktop `AbstractLogView::updateData()` keeps its top
@@ -573,7 +571,6 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
       if (seq !== countSeq || searchId !== requestSearchId) {
         return;
       }
-      error = '';
       const nextTotal =
         displayLimit !== null && displayLimit > 0
           ? Math.min(result.lineCount, displayLimit)
@@ -626,7 +623,7 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
       if (seq !== countSeq || searchId !== requestSearchId) {
         return;
       }
-      error = String(loadError);
+      notify.internal(loadError, 'filtered.count');
       total = 0;
       rows = [];
     } finally {
@@ -676,14 +673,16 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
             lines: numbers,
           });
           flags = flagResult.flags;
-        } catch {
+        } catch (flagError) {
+          if (seq === loadSeq && searchId === requestSearchId) {
+            notify.internal(flagError, 'filtered.flags');
+          }
           flags = [];
         }
       }
       if (seq !== loadSeq || searchId !== requestSearchId) {
         return;
       }
-      error = '';
       loadedFrom = from;
       rows = result.lines.map((line, index) => ({
         num: line.num,
@@ -696,7 +695,7 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
       );
     } catch (loadError) {
       if (seq === loadSeq && searchId === requestSearchId) {
-        error = String(loadError);
+        notify.internal(loadError, 'filtered.lines');
       }
     } finally {
       if (seq === loadSeq) {
@@ -734,7 +733,10 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
           lines: marks,
         });
         flags = flagResult.flags;
-      } catch {
+      } catch (flagError) {
+        if (seq === loadSeq) {
+          notify.internal(flagError, 'filtered.flags');
+        }
         flags = [];
       }
       if (seq !== loadSeq) {
@@ -752,7 +754,7 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
       );
     } catch (loadError) {
       if (seq === loadSeq) {
-        error = String(loadError);
+        notify.internal(loadError, 'filtered.markLines');
       }
     } finally {
       if (seq === loadSeq) {
@@ -1378,9 +1380,7 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
     style={`font-size:${fontSize}px; font-family:${fontFamily}; font-weight:${boldFont ? 700 : 400}; padding-bottom:${rowHeight}px`}
     on:scroll={onScroll}
   >
-    {#if error}
-      <div class="filtered-empty error">{error}</div>
-    {:else if loading && rows.length === 0}
+    {#if loading && rows.length === 0}
       <div class="filtered-empty">{$t('common.loading')}</div>
     {:else if total === 0}
       <div class="filtered-empty">

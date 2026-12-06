@@ -55,6 +55,7 @@ export interface WebSettings {
   recentLimit: number;
   searchHistoryLimit: number;
   shortcuts: ShortcutMap;
+  showInternalNotices: boolean;
 }
 
 export const SHORTCUT_ACTIONS: { id: string; labelKey: string }[] = [
@@ -246,6 +247,7 @@ export function defaultSettings(): WebSettings {
     filePollIntervalMs: 1000,
     recentLimit: 15,
     searchHistoryLimit: 60,
+    showInternalNotices: false,
     shortcuts: Object.fromEntries(
       Object.entries(DEFAULT_SHORTCUTS).map(([action, values]) => {
         const slots = [...values];
@@ -348,6 +350,10 @@ export function loadSettings(): WebSettings {
         200,
         fallback.searchHistoryLimit,
       ),
+      showInternalNotices:
+        typeof parsed.showInternalNotices === 'boolean'
+          ? parsed.showInternalNotices
+          : fallback.showInternalNotices,
       shortcuts: normalizeShortcuts(
         parsed.shortcuts as Record<string, unknown> | undefined,
         fallback.shortcuts,

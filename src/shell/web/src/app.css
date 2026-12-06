@@ -1586,10 +1586,6 @@ button.search-chip-label {
   text-align: center;
 }
 
-.filtered-empty.error {
-  color: var(--red);
-}
-
 /* ------------------------------------------------------------ empty state */
 
 .empty-main {
@@ -1976,24 +1972,67 @@ button.search-chip-label {
   background: var(--border-strong);
 }
 
-/* ------------------------------------------------------------ error banner */
+/* ------------------------------------------------------------ user notices */
 
-.error-banner {
+.notice-host {
+  position: fixed;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 70;
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 5px 10px;
-  border-bottom: 1px solid var(--error-border);
-  background: var(--error-bg);
-  color: var(--error-text);
-  font-size: 12px;
+  flex-direction: column;
+  gap: 6px;
+  max-width: min(720px, 92vw);
+  /* The empty space around the stack must not swallow clicks meant for the log. */
+  pointer-events: none;
 }
 
-.error-banner button {
+.notice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  border: 1px solid var(--overlay);
+  border-radius: 6px;
+  background: var(--surface);
+  box-shadow: 0 8px 24px var(--shadow-color);
+  font-size: 12px;
+  pointer-events: auto;
+}
+
+.notice.success {
+  border-color: color-mix(in srgb, var(--green) 55%, transparent);
+  color: var(--green);
+}
+
+.notice.warning {
+  border-color: color-mix(in srgb, var(--yellow-ink) 55%, transparent);
+  color: var(--yellow-ink);
+}
+
+.notice.error {
+  border-color: var(--error-border);
+  background: var(--error-bg);
+  color: var(--error-text);
+}
+
+.notice.internal {
+  border-style: dashed;
+  border-color: var(--muted);
+  color: var(--muted);
+}
+
+.notice-detail {
+  font-family: 'Cascadia Mono', Consolas, monospace;
+  overflow-wrap: anywhere;
+}
+
+.notice button {
+  margin-left: auto;
   border-color: transparent;
   background: transparent;
-  color: var(--error-text);
+  color: inherit;
 }
 
 /* -------------------------------------------------------------- file browser */

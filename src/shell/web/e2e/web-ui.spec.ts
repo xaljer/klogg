@@ -490,7 +490,7 @@ test('auto-run setting controls replace-search behavior', async ({ page }) => {
   await expect(page.locator('.filtered-row')).toHaveCount(8);
 });
 
-test('freezes the main viewport while dragging the splitter', async ({ page }) => {
+test('keeps the main viewport filled while dragging the splitter', async ({ page }) => {
   await installDefaults(page);
   await openFile(page, alphaPath);
   await page.waitForTimeout(500);
@@ -502,30 +502,48 @@ test('freezes the main viewport while dragging the splitter', async ({ page }) =
     }
   });
 
-  const initialRows = await page.evaluate(
-    () => (window as Window & { __kloggViewport?: { term?: { rows: number } } }).__kloggViewport?.term?.rows,
-  );
+  const viewportState = () =>
+    page.evaluate(() => {
+      const host = document.querySelector('.terminal-host') as HTMLElement;
+      const screen = document.querySelector('.xterm-screen') as HTMLElement;
+      const termRows =
+        (window as Window & { __kloggViewport?: { term?: { rows: number } } }).__kloggViewport?.term
+          ?.rows ?? 0;
+      const screenHeight = screen.getBoundingClientRect().height;
+      return {
+        termRows,
+        paintedRows: document.querySelectorAll('.xterm-rows > div').length,
+        // What the fitted grid leaves over at the bottom of the pane: at most
+        // one row, never a blank band.
+        slack: host.getBoundingClientRect().height - screenHeight,
+        rowHeight: termRows > 0 ? screenHeight / termRows : 0,
+      };
+    });
+
+  const initial = await viewportState();
   const handle = await page.locator('.split-handle').boundingBox();
   expect(handle).not.toBeNull();
   const x = handle!.x + handle!.width / 2;
-  await page.mouse.move(x, handle!.y + handle!.height / 2);
+  const startY = handle!.y + handle!.height / 2;
+  await page.mouse.move(x, startY);
   await page.mouse.down();
-  for (let index = 0; index < 12; index++) {
-    await page.mouse.move(x, index % 2 === 0 ? 300 : 700, { steps: 1 });
+  for (let index = 1; index <= 12; index++) {
+    await page.mouse.move(x, startY + (index % 2 === 0 ? 160 : 40), { steps: 1 });
   }
-  // Terminal sizing is frozen for the whole drag, not merely debounced.
-  expect(renderRequests).toBe(0);
-  expect(
-    await page.evaluate(
-      () => (window as Window & { __kloggViewport?: { term?: { rows: number } } }).__kloggViewport?.term?.rows,
-    ),
-  ).toBe(initialRows);
+  await page.waitForTimeout(250);
+
+  // The viewport follows the pane while the button is still down.
+  const dragged = await viewportState();
+  expect(dragged.termRows).toBeGreaterThan(initial.termRows);
+  expect(dragged.paintedRows).toBe(dragged.termRows);
+  expect(dragged.slack).toBeLessThan(dragged.rowHeight + 1);
+  // A height-only drag re-lays the cached window out; a 13-line file needs no
+  // request at all, and a live refresh may add a couple.
+  expect(renderRequests).toBeLessThanOrEqual(3);
+
   await page.mouse.up();
   await page.waitForTimeout(350);
-
-  // One frame after the drag settles is enough; the old implementation
-  // requested a frame for every pointer move.
-  expect(renderRequests).toBeLessThanOrEqual(2);
+  expect(renderRequests).toBeLessThanOrEqual(5);
 
   const chrome = await page.evaluate(() => {
     const probe = document.createElement('div');
@@ -1283,6 +1301,50 @@ test('the main view cursor anchors the next search view reload', async ({ page }
   await page.keyboard.press('m');
   await expect
     .poll(async () => page.locator('.pane-slot.active .filtered-row.current').getAttribute('data-line'))
+    .toBe(String(anchorLine));
+});
+
+test('a visibility change after a search view mark re-anchors on the shared cursor', async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await installDefaults(page);
+  const file = createTempLog(600, 1);
+  await openFile(page, file);
+
+  const search = page.locator('.pane-slot.active .search-input');
+  await search.fill('INFO');
+  await search.press('Enter');
+  await expect.poll(() => searchTotals(page)).toEqual({ running: false, searchTotal: 600 });
+  await expect(page.locator('.pane-slot.active .filtered-row')).toHaveCount(200);
+
+  // A mark made from the search view reloads the projection and asks to keep
+  // the window.
+  const target = page.locator('.pane-slot.active .filtered-row').nth(5);
+  const targetLine = Number(await target.getAttribute('data-line'));
+  await target.click();
+  await page.keyboard.press('m');
+  await expect(page.locator('.pane-slot.active .filtered-row.marked')).toHaveCount(1);
+  await expect(page.locator('.pane-slot.active .filtered-row.current')).toHaveAttribute(
+    'data-line',
+    String(targetLine),
+  );
+
+  // The shared cursor moves far away from the row the search view is on.
+  const goLine = page.locator('.pane-slot.active .go-line');
+  await goLine.fill('400');
+  await goLine.press('Enter');
+  await expect.poll(async () => (await paneState(page)).firstLine).toBeGreaterThan(300);
+  await clickLogRow(page, 0);
+  const anchorLine = (await paneState(page)).firstLine;
+
+  // The visibility change replaces the result set, so its reload must not
+  // inherit the mark's keep intent: the search view opens at the shared cursor.
+  await page.locator('.pane-slot.active select.visibility').selectOption('matches');
+  await expect
+    .poll(async () =>
+      page.locator('.pane-slot.active .filtered-row.current').getAttribute('data-line'),
+    )
     .toBe(String(anchorLine));
 });
 
@@ -2140,4 +2202,66 @@ test('toolbar buttons run their action without event arguments', async ({ page }
   // reload into the silent variant and left the status line empty.
   await page.locator('.pane-slot.active .toolbar button[title="重载"]').click();
   await expect(page.locator('.pane-slot.active .toolbar-message')).toContainText('重载');
+});
+
+test('search history leads with the pane own patterns and follows with the global ones', async ({
+  page,
+}) => {
+  await installDefaults(page, []);
+  await openFile(page, alphaPath);
+
+  const firstSearch = page.locator('.pane-slot.active .search-input');
+  await firstSearch.fill('INFO');
+  await firstSearch.press('Enter');
+  await expect(page.locator('.pane-slot.active .filtered-row').first()).toBeVisible();
+
+  await openSecondFileFromBrowser(page, 'beta.log');
+  const secondSearch = page.locator('.pane-slot.active .search-input');
+  await secondSearch.fill('WARN');
+  await secondSearch.press('Enter');
+  await expect(page.locator('.pane-slot.active .filtered-row').first()).toBeVisible();
+
+  // Back on the first tab: its own pattern leads, the other tab's follows.
+  await page.locator('.file-tab').filter({ hasText: 'alpha.log' }).click();
+  await page.locator('.pane-slot.active .search-history-toggle').click();
+  const entries = page.locator('.pane-slot.active .history-entry-pick');
+  await expect(entries).toHaveCount(2);
+  expect(await entries.nth(0).textContent()).toBe('INFO');
+  expect(await entries.nth(1).textContent()).toBe('WARN');
+});
+
+test('marking a row in the filtered view keeps the list where it was', async ({ page }) => {
+  await installDefaults(page);
+  await openFile(page, createTempLog(600));
+
+  const search = page.locator('.pane-slot.active .search-input');
+  await search.fill('INFO');
+  await search.press('Enter');
+  await expect(page.locator('.pane-slot.active .filtered-row').first()).toBeVisible();
+
+  const list = page.locator('.pane-slot.active .filtered-scroll');
+  await list.evaluate((element) => {
+    element.scrollTop = 400;
+  });
+  await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+
+  // A row that is already in view: clicking one above the fold scrolls it into
+  // view and moves the list before the shortcut is even pressed.
+  const visibleLine = await list.evaluate((element) => {
+    const top = element.getBoundingClientRect().top;
+    const row = [...element.querySelectorAll('.filtered-row')].find(
+      (candidate) => candidate.getBoundingClientRect().top >= top,
+    );
+    return row?.getAttribute('data-line') ?? null;
+  });
+  expect(visibleLine).not.toBeNull();
+  await page.locator(`.pane-slot.active .filtered-row[data-line="${visibleLine}"]`).click();
+
+  const before = await list.evaluate((element) => element.scrollTop);
+
+  // The mark shortcut marks the row the filtered view has selected.
+  await page.keyboard.press('m');
+  await expect(page.locator('.pane-slot.active .filtered-row.marked')).toHaveCount(1);
+
+  expect(await list.evaluate((element) => element.scrollTop)).toBe(before);
 });

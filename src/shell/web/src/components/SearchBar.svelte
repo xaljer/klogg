@@ -29,6 +29,7 @@
     historyClear: void;
     historyRemove: string;
     historyPick: string;
+    historyRefresh: void;
     chipModeChange: boolean;
     liveSearchChange: boolean;
     chipAdd: { text: string; negate: boolean };
@@ -72,6 +73,9 @@
       historyOpen = false;
       return;
     }
+    // The pane re-reads the global history here, so the searches other panes
+    // ran since the last look are in the list this panel opens with.
+    dispatch('historyRefresh');
     historyOpen = true;
     placeHistory();
   }
@@ -275,6 +279,7 @@
           bind:value={pattern}
           disabled={disabled}
           on:keydown={(event) => event.key === 'Enter' && dispatch('run')}
+          on:focus={() => dispatch('historyRefresh')}
         />
         {#if pattern}
           <button class="search-clear" title={$t('search.clear')} on:click={() => dispatch('clear')}>×</button>

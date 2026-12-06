@@ -29,9 +29,9 @@
   } from '../lib/color-labels';
   import {
     clearSearchHistory,
-    loadSearchHistory,
     rememberSearch,
     removeSearchHistory,
+    searchHistoryFor,
   } from '../lib/search-history';
   import { chipsToExpression, chipsToText, parseChipText } from '../lib/search-chips';
   import { escapeRegExp } from '../lib/regex-escape';
@@ -57,6 +57,7 @@
   import { addMarksChunked, copyLinesWithColorChunked, removeMarksChunked } from '../lib/bulk';
   import { writeRichText } from '../lib/clipboard';
   import type { RecorderCommand, ShortcutMap } from '../lib/settings';
+  import { DEFAULT_LINE_HEIGHT } from '../lib/typography';
   import type { ThemeDefinition } from '../lib/theme';
   import {
     computeSelectionTimeDelta,
@@ -86,6 +87,7 @@
   export let fontSize = 13;
   export let fontFamily = '"Cascadia Mono", Consolas, monospace';
   export let boldFont = false;
+  export let lineHeight = DEFAULT_LINE_HEIGHT;
   export let showMainLineNumbers = true;
   export let showFilteredLineNumbers = true;
   export let recorderCommands: RecorderCommand[] = [];
@@ -174,7 +176,15 @@
   let searchFromLine: number | null = null;
   let searchToLine: number | null = null;
   let searchMaxResults: number | null = null;
-  let searchHistory = loadSearchHistory(searchHistoryLimit);
+  // The patterns this pane ran itself lead the history list, the global entries
+  // follow. The global part is re-read whenever the list is shown, so searches
+  // other panes ran since the last look show up here too.
+  let ownSearchHistory: string[] = [];
+  let searchHistory = searchHistoryFor(ownSearchHistory, searchHistoryLimit);
+
+  function refreshSearchHistory(): void {
+    searchHistory = searchHistoryFor(ownSearchHistory, searchHistoryLimit);
+  }
   let chipMode = true;
   let liveSearch = defaultLiveSearch;
   let liveSearchTimer: number | null = null;
@@ -182,7 +192,9 @@
   // completes, so the filtered pane never blanks while the file is growing.
   let liveSearchPending = false;
   let liveRefreshInFlight = false;
-  let preserveOnRefresh = false;
+  // The projection reload that keeps the search view where it is. Bound to one
+  // revision, so a later reload that does not ask for it cannot inherit it.
+  let keepWindowRevision = -1;
   let viewSearchId: number | null = null;
   let chips: SearchChip[] = [];
   let chipSeq = 1;
@@ -264,8 +276,8 @@
       startStatPolling();
     }
   }
-  $: if (searchHistory.length > searchHistoryLimit) {
-    searchHistory = searchHistory.slice(0, searchHistoryLimit);
+  $: if (searchHistoryLimit > 0) {
+    refreshSearchHistory();
   }
   $: boundRecorder = fileInfo ? (recorderBindings[fileInfo.path] ?? '') : '';
   $: activeRecorderCommand = recorderCommands.find((item) => item.name === boundRecorder) ?? null;
@@ -311,9 +323,18 @@
     };
   }
 
-  async function applyVisibility(id: number | null): Promise<void> {
+  /**
+   * Reloads the filtered projection. `keepWindow` asks the search view to stay
+   * where it is; without it the view re-anchors on the shared cursor.
+   */
+  function reloadProjection(keepWindow: boolean): void {
+    keepWindowRevision = keepWindow ? projectionRevision + 1 : -1;
+    projectionRevision += 1;
+  }
+
+  async function applyVisibility(id: number | null, keepWindow = false): Promise<void> {
     if (id === null) {
-      projectionRevision += 1;
+      reloadProjection(keepWindow);
       return;
     }
     const flags = visibilityFlags();
@@ -324,7 +345,7 @@
         marks: flags.marks,
         events: flags.events,
       });
-      projectionRevision += 1;
+      reloadProjection(keepWindow);
     } catch (error) {
       errorMessage = messageOf(error);
     }
@@ -340,13 +361,20 @@
       fileInfo = { ...info, path: displayPath };
       totalLines = info.totalLines;
       frameRevision += 1;
-      projectionRevision += 1;
+      reloadProjection(false);
     } catch (error) {
       errorMessage = messageOf(error);
     }
   }
 
-  export async function refreshMarks(): Promise<void> {
+  /**
+   * Re-reads the marks. This is usually the echo of a mark this pane just made,
+   * so by default it keeps the window that mark asked for; a caller that reloads
+   * for another reason passes `false`.
+   */
+  export async function refreshMarks(
+    keepWindow = keepWindowRevision === projectionRevision,
+  ): Promise<void> {
     if (!fileInfo) {
       marks = new Set();
       return;
@@ -356,7 +384,7 @@
       marks = new Set(result.marks);
       frameRevision += 1;
       // The marks/matches union in the filtered view depends on this set.
-      projectionRevision += 1;
+      reloadProjection(keepWindow);
     } catch (error) {
       errorMessage = messageOf(error);
     }
@@ -567,14 +595,13 @@
     searchId = null;
     searchedToLine = 0;
     viewSearchId = null;
-    preserveOnRefresh = false;
     searchRunning = false;
     stopSearchPolling();
     matchCache.clear();
     searchTotal = 0;
     currentMatch = -1;
     marks = new Set();
-    projectionRevision += 1;
+    reloadProjection(false);
     frameRevision += 1;
     selectionText = '';
     selectionRange = '';
@@ -609,12 +636,12 @@
     if (filteredRef?.hasFocus()) {
       void (async () => {
         const lines = (await filteredRef?.selectionTargetLines?.()) ?? [];
-        await toggleMarkLines(lines.length > 0 ? lines : [currentLine ?? firstLine]);
+        await toggleMarks(lines.length > 0 ? lines : [currentLine ?? firstLine], 'search');
       })();
       return;
     }
     const lines = viewportRef?.copyTargetLines?.() ?? [];
-    void toggleMarkLines(lines.length > 0 ? lines : [currentLine ?? firstLine]);
+    void toggleMarks(lines.length > 0 ? lines : [currentLine ?? firstLine], 'main');
   }
 
   export function addSelectionToSearch(): void {
@@ -773,7 +800,7 @@
       await addMarksChunked(api, fileInfo!.fileId, state.marks.filter(Number.isFinite)).catch(
         () => {},
       );
-      await refreshMarks();
+      await refreshMarks(false);
     }
     if ((chipMode && chips.length > 0) || (!chipMode && searchPattern.trim())) {
       await runSearch();
@@ -824,7 +851,6 @@
       searchId = null;
       searchedToLine = 0;
       viewSearchId = null;
-      preserveOnRefresh = false;
       searchTotal = 0;
       matchCache.clear();
       currentMatch = -1;
@@ -839,11 +865,11 @@
       chips = [];
       chipSeq = 1;
       activePattern = '';
-      projectionRevision += 1;
+      reloadProjection(false);
       statusMessage = '';
 
       api.watchFile(info.fileId, true).catch(() => {});
-      await refreshMarks();
+      await refreshMarks(false);
       startStatPolling();
       openingFileId = null;
       indexingProgress = null;
@@ -906,10 +932,9 @@
       // With an active search the filtered pane is refreshed by the search
       // completion path; bumping the version here would blank it first.
       if (!(liveSearch && searchId !== null && grew)) {
-        preserveOnRefresh = false;
-        projectionRevision += 1;
+        reloadProjection(false);
       }
-      await refreshMarks();
+      await refreshMarks(false);
       if (follow) {
         scrollToBottom();
       }
@@ -956,14 +981,13 @@
         searchId = null;
         searchedToLine = 0;
         viewSearchId = null;
-        preserveOnRefresh = false;
         searchTotal = 0;
         matchCache.clear();
         currentMatch = -1;
       }
-      await refreshMarks();
+      await refreshMarks(false);
       frameRevision += 1;
-      projectionRevision += 1;
+      reloadProjection(false);
       statusMessage = $t('crawler.encodingChanged', { encoding: info.encoding.name });
     } catch (error) {
       errorMessage = messageOf(error);
@@ -1012,35 +1036,6 @@
     }
     if (selectionTime?.source === source) {
       selectionTime = null;
-    }
-  }
-
-  async function toggleMark(line: number): Promise<void> {
-    if (!fileInfo) {
-      return;
-    }
-    const hasMark = marks.has(line);
-    const next = new Set(marks);
-    if (hasMark) {
-      next.delete(line);
-    } else {
-      next.add(line);
-    }
-    marks = next;
-    frameRevision += 1;
-    // The projection carries the mark bit as well: reload so the row flags and
-    // the marks/matches union stay in sync.
-    projectionRevision += 1;
-
-    try {
-      if (hasMark) {
-        await api.removeMarks(fileInfo.fileId, [line]);
-      } else {
-        await api.addMarks(fileInfo.fileId, [line]);
-      }
-    } catch (error) {
-      errorMessage = messageOf(error);
-      await refreshMarks();
     }
   }
 
@@ -1165,12 +1160,13 @@
   async function finishSearch(id: number | null): Promise<void> {
     syncMatchNavigation();
     if (id !== null && searchId === id) {
-      await applyVisibility(id);
+      // Both reloads of this completion share one intent: a live refresh keeps
+      // the window, a user-initiated search re-anchors it.
+      await applyVisibility(id, liveRefreshInFlight);
       // Swap the filtered pane to the new result set only once it is ready.
       viewSearchId = id;
-      preserveOnRefresh = liveRefreshInFlight;
+      reloadProjection(liveRefreshInFlight);
       liveRefreshInFlight = false;
-      projectionRevision += 1;
       const maxResults = executedSearch?.maxResults ?? searchMaxResults;
       if (maxResults !== null) {
         searchTotal = Math.min(searchTotal, maxResults);
@@ -1435,7 +1431,12 @@
         executedSearch = search;
         const historyEntry = search.chipMode ? chipsToText(search.chips) : search.expression;
         if (historyEntry) {
-          searchHistory = rememberSearch(historyEntry, searchHistoryLimit);
+          ownSearchHistory = [
+            historyEntry,
+            ...ownSearchHistory.filter((item) => item !== historyEntry),
+          ];
+          rememberSearch(historyEntry, searchHistoryLimit);
+          refreshSearchHistory();
         }
       }
       searchId = result.searchId;
@@ -1469,8 +1470,7 @@
     // Like the desktop UI's Stop: keep the matches found so far.
     await api.interruptSearch(searchId).catch(() => {});
     viewSearchId = searchId;
-    preserveOnRefresh = false;
-    projectionRevision += 1;
+    reloadProjection(false);
     statusMessage = '';
   }
 
@@ -1481,11 +1481,14 @@
 
   function clearHistory(): void {
     clearSearchHistory();
-    searchHistory = [];
+    ownSearchHistory = [];
+    refreshSearchHistory();
   }
 
   function removeHistoryItem(value: string): void {
-    searchHistory = removeSearchHistory(value, searchHistoryLimit);
+    ownSearchHistory = ownSearchHistory.filter((item) => item !== value);
+    removeSearchHistory(value, searchHistoryLimit);
+    refreshSearchHistory();
   }
 
   async function setSearchBoundary(which: 'from' | 'to' | 'clear', line: number): Promise<void> {
@@ -1532,7 +1535,6 @@
     searchId = null;
     searchedToLine = 0;
     viewSearchId = null;
-    preserveOnRefresh = false;
     liveSearchPending = false;
     liveRefreshInFlight = false;
     searchRunning = false;
@@ -1540,7 +1542,7 @@
     searchTotal = 0;
     matchCache.clear();
     currentMatch = -1;
-    projectionRevision += 1;
+    reloadProjection(false);
     statusMessage = '';
   }
 
@@ -1725,7 +1727,18 @@
     return lines;
   }
 
-  async function toggleMarkLines(lines: number[]): Promise<void> {
+  /** The view a mark was made in; it decides where the search view lands. */
+  type MarkOrigin = 'main' | 'search';
+
+  /**
+   * Toggles the mark on a set of lines: every line loses it when they all carry
+   * one, otherwise every line gains it.
+   *
+   * A mark made from the search view keeps its rows and its scroll position,
+   * like the desktop `AbstractLogView::updateData()` keeps its top line; a mark
+   * from the main view re-anchors the search view on the shared cursor.
+   */
+  async function toggleMarks(lines: number[], origin: MarkOrigin): Promise<void> {
     if (!fileInfo || lines.length === 0) {
       return;
     }
@@ -1742,7 +1755,7 @@
     marks = next;
     frameRevision += 1;
     // Marks join the projection's union, so its rows and flags change.
-    projectionRevision += 1;
+    reloadProjection(origin === 'search');
     try {
       // Chunked by the advertised request limit so marking a whole file keeps
       // the UI state and the engine in sync.
@@ -1755,10 +1768,6 @@
       errorMessage = messageOf(error);
       await refreshMarks();
     }
-  }
-
-  async function toggleMarkRange(start: number, end: number): Promise<void> {
-    await toggleMarkLines(linesForRange(start, end));
   }
 
   function firstSelectedLine(text: string): string {
@@ -2124,10 +2133,13 @@
                 selectionIsMultiRow(request) && filteredRef?.selectionTargetLines
                   ? await filteredRef.selectionTargetLines()
                   : requestLines;
-              await toggleMarkLines(lines);
+              await toggleMarks(lines, 'search');
             })();
           } else {
-            void toggleMarkRange(selectionStartLine(request), selectionEndLine(request));
+            void toggleMarks(
+              linesForRange(selectionStartLine(request), selectionEndLine(request)),
+              'main',
+            );
           }
           break;
         case 'copy':
@@ -2223,7 +2235,7 @@
             currentLine = payload.totalLines > 0 ? payload.totalLines - 1 : null;
           }
           frameRevision += 1;
-          projectionRevision += 1;
+          reloadProjection(false);
           statusMessage = $t('crawler.indexDone', { count: payload.totalLines.toLocaleString() });
           if (follow) {
             scrollToBottom();
@@ -2266,7 +2278,7 @@
             currentLine = payload.totalLines > 0 ? payload.totalLines - 1 : null;
           }
           frameRevision += 1;
-          projectionRevision += 1;
+          reloadProjection(false);
           if (indexingProgress !== null) {
             indexingProgress = null;
             statusMessage = '';
@@ -2326,12 +2338,12 @@
       }
       case 'view.changed': {
         frameRevision += 1;
-        projectionRevision += 1;
+        reloadProjection(false);
         break;
       }
       case 'stream.reset': {
         void refreshInfo();
-        void refreshMarks();
+        void refreshMarks(false);
         if (searchId !== null) {
           syncMatchNavigation();
         }
@@ -2425,7 +2437,7 @@
 
   export function refreshHighlights(): void {
     frameRevision += 1;
-    projectionRevision += 1;
+    reloadProjection(false);
   }
 
   export function toggleWrap(): void {
@@ -2641,6 +2653,7 @@
             {fontSize}
             {fontFamily}
             {boldFont}
+            {lineHeight}
             showLineNumbers={showMainLineNumbers}
             maxLineLength={fileInfo?.maxLineLength ?? 0}
             {frameRevision}
@@ -2667,7 +2680,7 @@
             on:fontSizeChange={(event) => dispatch('fontSizeChange', event.detail)}
             on:markToggle={(event) => {
               currentLine = event.detail;
-              void toggleMark(event.detail);
+              void toggleMarks([event.detail], 'main');
             }}
             on:contextMenu={(event) => openLogContext({ ...event.detail, source: 'main' })}
             on:error={(event) => (errorMessage = event.detail)}
@@ -2721,6 +2734,7 @@
         totalMatches={searchTotal}
         disabled={!fileInfo}
         history={searchHistory}
+        on:historyRefresh={refreshSearchHistory}
         {chipMode}
         {chips}
         {liveSearch}
@@ -2746,7 +2760,7 @@
           {api}
           {fileId}
           searchId={viewSearchId}
-          {preserveOnRefresh}
+          keepWindow={keepWindowRevision === projectionRevision}
           repositionLine={currentLine ?? -1}
           {visibility}
           pattern={activePattern}
@@ -2759,6 +2773,7 @@
           {fontSize}
           {fontFamily}
           {boldFont}
+          {lineHeight}
           showLineNumbers={showFilteredLineNumbers}
           highlightWord={highlightedWord}
           {highlightRules}

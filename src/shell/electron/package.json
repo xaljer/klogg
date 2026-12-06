@@ -1,6 +1,6 @@
 {
   "name": "klogg-electron",
-  "version": "26.11.28",
+  "version": "26.12.06",
   "private": true,
   "description": "Windows desktop shell for the klogg Web UI",
   "author": "Anton Filimonov and klogg contributors",

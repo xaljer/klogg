@@ -5,6 +5,6 @@
 # KLOGG_UI_VERSION  Qt UI binary (klogg, klogg_grep) and the packages shipping it
 # KLOGG_APP_VERSION zero-Qt server and the Electron installer
 # KLOGG_API_VERSION Core API / HTTP-JSON protocol revision, bump on API changes
-set(KLOGG_UI_VERSION "26.11.28")
-set(KLOGG_APP_VERSION "26.11.28")
+set(KLOGG_UI_VERSION "26.12.06")
+set(KLOGG_APP_VERSION "26.12.06")
 set(KLOGG_API_VERSION "1.0")

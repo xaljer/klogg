@@ -22,6 +22,9 @@
   import type { SelectionRange } from '../lib/selection/types';
   import { createLineTextCache } from '../lib/line-text-cache';
 import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
+  import { DEFAULT_LINE_HEIGHT } from '../lib/typography';
+import { planDragRelayout, type FrameWindow } from '../lib/drag-relayout';
+import { viewportWindow } from '../lib/viewport-fetch';
   import type { ViewportLine } from '../lib/types';
   import { LineFlagEvent, LineFlagMark, LineFlagMatch } from '../lib/types';
   import type { Palette } from '../lib/theme';
@@ -37,7 +40,8 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
   export let totalLines = 0;
   export let firstLine = 0;
   export let wrap = false;
-  // The parent freezes terminal sizing while the splitter is being dragged.
+  // While the splitter is dragged the viewport follows the pane from its cached
+  // frame instead of fetching one per pointer move.
   export let dragging = false;
   export let searchId: number | null = null;
   export let pattern = '';
@@ -52,6 +56,7 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
   export let fontSize = 13;
   export let fontFamily = '"Cascadia Mono", Consolas, monospace';
   export let boldFont = false;
+  export let lineHeight = DEFAULT_LINE_HEIGHT;
   export let showLineNumbers = true;
   // Longest line of the file, in characters: it bounds the horizontal scroll so
   // an unwrapped line can be read to its end (the desktop view sizes its scroll
@@ -119,6 +124,15 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
 
   let liveRenderTimer = 0;
   let renderCostMs = 0;
+  // The raw window of the last successful fetch: a splitter drag only changes
+  // the height, so it can be laid out again without a request.
+  let frameWindow: FrameWindow | null = null;
+  let dragFrameHandle = 0;
+  let dragFetchInFlight = false;
+  let dragContentPending = false;
+  // The layout the last drag fetch was asked for: a grid the answer cannot
+  // cover must not be requested again on every pointer move.
+  let dragFetchKey = '';
 
   function scheduleLiveRender(): void {
     if (liveRenderTimer) {
@@ -135,6 +149,13 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
 
   function scheduleRender(immediate = false) {
     if (!term || fileId === null || disposed) {
+      return;
+    }
+    if (dragging) {
+      // A drag keeps its own single slot: the frame is re-laid out locally and
+      // at most one request is in flight, whatever asks for it.
+      dragContentPending = true;
+      scheduleDragFrame();
       return;
     }
     if (immediate) {
@@ -981,7 +1002,7 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
     scheduleRender(true);
   }
 
-  function fitTerminal(): void {
+  function fitTerminal(renderNow = true): void {
     if (!term || !fitAddon || disposed) {
       return;
     }
@@ -1006,7 +1027,40 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
     layoutCurrentLine();
     layoutMarkedLines();
     layoutWordHighlights();
-    scheduleRender(true);
+    if (renderNow) {
+      scheduleRender(true);
+    }
+  }
+
+  /**
+   * Grows the grid to the host during a splitter drag and reports whether it
+   * did. Shrinking is left to the release fit: dropping rows from a grid whose
+   * cursor sits at the bottom pushes the visible rows up for a frame.
+   */
+  function growTerminalRows(): boolean {
+    if (!term || !fitAddon || disposed) {
+      return false;
+    }
+    const rect = host.getBoundingClientRect();
+    if (rect.width < 10 || rect.height < 10) {
+      return false;
+    }
+    try {
+      const proposed = fitAddon.proposeDimensions();
+      if (!proposed || proposed.cols !== term.cols || proposed.rows <= term.rows) {
+        return false;
+      }
+      term.resize(term.cols, proposed.rows);
+    } catch {
+      return false;
+    }
+    termCols = term.cols;
+    lastHostSize = hostSizeKey();
+    if (term.rows !== lastRows) {
+      lastRows = term.rows;
+      dispatch('rowsChange', term.rows);
+    }
+    return true;
   }
 
   function scheduleTerminalFit(): void {
@@ -1026,6 +1080,12 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
       window.clearTimeout(resizeRenderTimer);
       resizeRenderTimer = 0;
     }
+    if (dragFrameHandle) {
+      window.cancelAnimationFrame(dragFrameHandle);
+      dragFrameHandle = 0;
+    }
+    dragContentPending = false;
+    dragFetchKey = '';
     fitTerminal();
   }
 
@@ -1052,16 +1112,34 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
     }
   }
 
-  async function render() {
+  /** Columns the frame is laid out for: two are reserved for the gutter. */
+  function frameCols(): number {
+    return Math.max(20, (term?.cols ?? 0) - 2);
+  }
+
+  /** Rows the frame fills. */
+  function frameRows(): number {
+    return Math.max(4, term?.rows ?? 0);
+  }
+
+  interface FetchedFrame {
+    frame: FrameWindow;
+    startedAt: number;
+  }
+
+  async function fetchWindow(
+    override?: { visibleLines: number; visibleColumns: number },
+  ): Promise<FetchedFrame | null> {
     if (!term || !api || fileId === null || disposed) {
-      return;
+      return null;
     }
 
-    const cols = Math.max(20, term.cols - 2);
-    const termRows = Math.max(4, term.rows);
+    const cols = frameCols();
+    const termRows = frameRows();
     const wrapCells = wrap ? cols : 0;
-    const visibleLines = Math.min(2000, termRows + (wrap ? 24 : 6));
-    const visibleColumns = wrap ? 0 : Math.max(cols * 2, 200);
+    const base = viewportWindow(cols, termRows, wrap);
+    const visibleLines = override?.visibleLines ?? base.visibleLines;
+    const visibleColumns = override?.visibleColumns ?? base.visibleColumns;
     const seq = ++requestSeq;
     const renderStartedAt = performance.now();
     setLoading(true);
@@ -1104,20 +1182,52 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
         visibleLines,
         options,
       );
-      if (disposed || seq !== requestSeq || !term) {
+      if (disposed || seq !== requestSeq) {
+        return null;
+      }
+      return {
+        frame: { lines: result.lines, firstLine, cols, wrap, hOffset },
+        startedAt: renderStartedAt,
+      };
+    } catch (error) {
+      if (disposed || seq !== requestSeq) {
+        return null;
+      }
+      const sampleMs = performance.now() - renderStartedAt;
+      renderCostMs = renderCostMs > 0 ? renderCostMs * 0.7 + sampleMs * 0.3 : sampleMs;
+      setLoading(false);
+      errorText = error instanceof ApiError ? error.message : String(error);
+      dispatch('error', errorText);
+      return null;
+    }
+  }
+
+  function paintRows(
+    rows: VisualRow[],
+    cols: number,
+    termRows: number,
+    startedAt: number | null,
+  ): void {
+    if (!term) {
+      return;
+    }
+    const visible = rows.slice(0, termRows);
+    rowMap = visible;
+    for (const row of visible) {
+      lineTextCache.set(row.line.lineNumber, row.line.text);
+    }
+    // Fill the whole terminal: the desktop lets the last line scroll one row up,
+    // so the trailing row must be cleared instead of keeping the previous frame.
+    const data = buildFrameData(visible, cols, termRows);
+    // The frame ends with the cursor at home so that a later shrink drops rows
+    // from the bottom of the buffer instead of pushing the visible ones up.
+    term.write(`\x1b[?2026h${data}\x1b[H\x1b[?2026l`, () => {
+      if (disposed) {
         return;
       }
-
-      const visual = buildRows(result.lines, wrapCells, wrap ? 0 : hOffset, cols);
-      const rows = visual.slice(0, termRows);
-      rowMap = rows;
-      for (const row of rows) {
-        lineTextCache.set(row.line.lineNumber, row.line.text);
-      }
-      // Fill the whole terminal: the desktop lets the last line scroll one row up,
-    // so the trailing row must be cleared instead of keeping the previous frame.
-    const data = buildFrameData(rows, cols, termRows);
-      term.write(`\x1b[?2026h${data}\x1b[?2026l`, () => {
+      // xterm paints the written rows on its own frame; laying the overlays out
+      // here would put the line numbers one frame ahead of the text.
+      window.requestAnimationFrame(() => {
         if (disposed) {
           return;
         }
@@ -1125,40 +1235,125 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
         layoutCurrentLine();
         layoutMarkedLines();
         layoutWordHighlights();
-        // A drag that is auto-scrolling grows to the row the scroll revealed;
-        // otherwise the row range is re-applied to the frame that was just
-        // written. A native column selection has no row range and is left alone.
-        selection?.handleSurfaceFrame();
-        const rowRange = selection?.currentRange;
-        if (rowRange) {
-          applyRowRange(rowRange);
-        } else {
-          updateSelection();
-        }
-        if (rows.length > 0) {
-          hasRendered = true;
-        }
-        const sampleMs = performance.now() - renderStartedAt;
+      });
+      // A drag that is auto-scrolling grows to the row the scroll revealed;
+      // otherwise the row range is re-applied to the frame that was just
+      // written. A native column selection has no row range and is left alone.
+      selection?.handleSurfaceFrame();
+      const rowRange = selection?.currentRange;
+      if (rowRange) {
+        applyRowRange(rowRange);
+      } else {
+        updateSelection();
+      }
+      if (visible.length > 0) {
+        hasRendered = true;
+      }
+      // A local re-layout costs no round trip, so it must not move the live
+      // refresh backoff.
+      if (startedAt !== null) {
+        const sampleMs = performance.now() - startedAt;
         renderCostMs = renderCostMs > 0 ? renderCostMs * 0.7 + sampleMs * 0.3 : sampleMs;
         setLoading(false);
         dispatch('ready');
-      });
-    } catch (error) {
-      if (disposed || seq !== requestSeq) {
-        return;
       }
-      const sampleMs = performance.now() - renderStartedAt;
-      renderCostMs = renderCostMs > 0 ? renderCostMs * 0.7 + sampleMs * 0.3 : sampleMs;
-      setLoading(false);
-      errorText = error instanceof ApiError ? error.message : String(error);
-      dispatch('error', errorText);
+    });
+  }
+
+  async function render() {
+    const fetched = await fetchWindow();
+    if (!fetched || !term) {
+      return;
     }
+    const { frame } = fetched;
+    frameWindow = frame;
+    paintRows(
+      buildRows(
+        frame.lines,
+        frame.wrap ? frame.cols : 0,
+        frame.wrap ? 0 : frame.hOffset,
+        frame.cols,
+      ),
+      frame.cols,
+      frameRows(),
+      fetched.startedAt,
+    );
+  }
+
+  function scheduleDragFrame(): void {
+    if (dragFrameHandle) {
+      return;
+    }
+    dragFrameHandle = window.requestAnimationFrame(() => {
+      dragFrameHandle = 0;
+      runDragFrame();
+    });
+  }
+
+  function runDragFrame(): void {
+    if (!term || !api || fileId === null || disposed || !dragging) {
+      return;
+    }
+    const grew = growTerminalRows();
+    const contentPending = dragContentPending;
+    dragContentPending = false;
+    if (!grew && !contentPending) {
+      // A shrink only clips the grid: the painted frame and the overlays stay
+      // valid, and the release fit is what resizes it for real.
+      return;
+    }
+    const cols = frameCols();
+    const termRows = frameRows();
+    const plan = planDragRelayout({
+      frame: frameWindow,
+      cols,
+      termRows,
+      wrap,
+      hOffset,
+      firstLine,
+      totalLines,
+    });
+    // Painting whatever the cache covers keeps the pane filled while a request
+    // for the rest is in flight; with nothing to paint the previous frame stays
+    // instead of clearing the pane.
+    if (plan.rows.length > 0) {
+      paintRows(plan.rows, cols, termRows, null);
+    }
+    if (plan.complete || dragFetchInFlight) {
+      return;
+    }
+    const key = `${cols}|${termRows}|${wrap}|${hOffset}|${firstLine}`;
+    if (key === dragFetchKey) {
+      return;
+    }
+    dragFetchKey = key;
+    void dragFetch(plan.fetch);
+  }
+
+  async function dragFetch(params: {
+    visibleLines: number;
+    visibleColumns: number;
+  }): Promise<void> {
+    dragFetchInFlight = true;
+    try {
+      const fetched = await fetchWindow(params);
+      if (fetched) {
+        frameWindow = fetched.frame;
+      }
+    } finally {
+      dragFetchInFlight = false;
+    }
+    if (disposed) {
+      return;
+    }
+    runDragFrame();
   }
 
   function onFileChanged() {
     if (!term) {
       return;
     }
+    frameWindow = null;
     if (fileId === null) {
       selection?.reset();
       lineTextCache.clear();
@@ -1179,7 +1374,7 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
       cursorBlink: false,
       convertEol: false,
       fontSize,
-      lineHeight: 1.2,
+      lineHeight,
       fontFamily,
       fontWeight: boldFont ? 'bold' : 'normal',
       theme: terminalTheme,
@@ -1204,7 +1399,11 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
     gutterEl?.addEventListener('click', onGutterClick);
 
     resizeObserver = new ResizeObserver(() => {
-      if (dragging || hostSizeKey() === lastHostSize) {
+      if (hostSizeKey() === lastHostSize) {
+        return;
+      }
+      if (dragging) {
+        scheduleDragFrame();
         return;
       }
       scheduleTerminalFit();
@@ -1238,6 +1437,10 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
       selection = null;
       if (renderFrame) {
         window.cancelAnimationFrame(renderFrame);
+      }
+      if (dragFrameHandle) {
+        window.cancelAnimationFrame(dragFrameHandle);
+        dragFrameHandle = 0;
       }
       if (resizeRenderTimer) {
         window.clearTimeout(resizeRenderTimer);
@@ -1285,11 +1488,13 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
     if (
       term.options.fontSize !== fontSize ||
       term.options.fontFamily !== fontFamily ||
-      term.options.fontWeight !== weight
+      term.options.fontWeight !== weight ||
+      term.options.lineHeight !== lineHeight
     ) {
       term.options.fontSize = fontSize;
       term.options.fontFamily = fontFamily;
       term.options.fontWeight = weight;
+      term.options.lineHeight = lineHeight;
       fitTerminal();
     }
   }

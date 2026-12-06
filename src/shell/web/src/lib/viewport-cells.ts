@@ -27,14 +27,15 @@ export function isWide(codePoint: number): boolean {
   );
 }
 
-export function cellWidth(codePoint: number): number {
+/** Display cells a code point occupies: two for a wide one. */
+export function columnSpan(codePoint: number): number {
   return isWide(codePoint) ? 2 : 1;
 }
 
 export function textCells(text: string): number {
   let cells = 0;
   for (const ch of text) {
-    cells += cellWidth(ch.codePointAt(0)!);
+    cells += columnSpan(ch.codePointAt(0)!);
   }
   return cells;
 }
@@ -47,7 +48,7 @@ export function splitByCells(text: string, maxCells: number): { start: number; e
 
   while (index < text.length) {
     const codePoint = text.codePointAt(index)!;
-    const width = cellWidth(codePoint);
+    const width = columnSpan(codePoint);
     if (cells > 0 && cells + width > maxCells) {
       pieces.push({ start, end: index, text: text.slice(start, index) });
       start = index;
@@ -66,7 +67,7 @@ export function utf16IndexAtCell(text: string, targetCell: number): number {
   let index = 0;
   while (index < text.length && cells < targetCell) {
     const codePoint = text.codePointAt(index)!;
-    cells += cellWidth(codePoint);
+    cells += columnSpan(codePoint);
     index += String.fromCodePoint(codePoint).length;
   }
   return index;

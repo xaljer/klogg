@@ -25,11 +25,19 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
   import { LineFlagEvent, LineFlagMark, LineFlagMatch } from '../lib/types';
   import { textCells } from '../lib/viewport-cells';
   import {
+    DEFAULT_LINE_HEIGHT,
+    cellHeight,
+    cellWidth,
+    type FontBox,
+  } from '../lib/typography';
+  import { measureFont } from '../lib/font-metrics';
+  import {
     indexAtScrollTop as mapScrollTopToIndex,
     pixelPerRowFor,
     scrollTopForIndex as mapIndexToScrollTop,
     virtualHeightFor,
   } from '../lib/virtual-scroll';
+  import { keepsWindow, planReload } from '../lib/projection-reload';
 
   export let api: ApiClient;
   export let fileId: number | null = null;
@@ -43,15 +51,16 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
   // Source line the reloaded projection should open at (-1 keeps the window).
   // The pane owns the cursor (desktop CrawlerWidget::currentLineNumber_).
   export let repositionLine = -1;
-  // A live search refresh keeps the previous rows visible while the new result
-  // window loads; a user-initiated search clears them immediately.
-  export let preserveOnRefresh = false;
+  // The reload this revision triggers keeps the loaded window (a mark toggled in
+  // the search view, a live refresh); a user-initiated search clears it.
+  export let keepWindow = false;
   export let displayLimit: number | null = null;
   export let wrap = false;
   export let follow = false;
   export let fontSize = 13;
   export let fontFamily = '"Cascadia Mono", Consolas, monospace';
   export let boldFont = false;
+  export let lineHeight = DEFAULT_LINE_HEIGHT;
   export let showLineNumbers = true;
   export let highlightWord = '';
   // Active highlight rules, applied here with the same ordering as the desktop
@@ -70,7 +79,13 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
     contextMenu: SelectionContextRequest;
   }>();
 
-  const ROW_HEIGHT = 20;
+  // The row height comes from the same font settings the log view uses, with
+  // xterm's own formula, so the two panes cannot drift apart.
+  let fontBox: FontBox = measureFont(fontSize, fontFamily);
+  let dpr = typeof window === 'undefined' ? 1 : window.devicePixelRatio;
+  $: fontBox = measureFont(fontSize, fontFamily);
+  $: rowHeight = cellHeight(fontBox, lineHeight, dpr);
+
   const PAGE = 200;
   // Chromium clamps element heights around 2^25 px; keep a safe margin so a
   // million-match projection still has a usable scrollbar.
@@ -100,7 +115,6 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
   let loadSeq = 0;
   let countSeq = 0;
   let scrollTimer = 0;
-  let charWidth = 7.2;
   let columns = 80;
   let zoomAccumulator = 0;
 
@@ -141,15 +155,15 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
 
   function rowHeightFor(row: { text: string }, cols = columns): number {
     if (!wrap) {
-      return ROW_HEIGHT;
+      return rowHeight;
     }
-    return Math.max(ROW_HEIGHT, Math.ceil((textCells(row.text) + 2) / Math.max(20, cols)) * ROW_HEIGHT);
+    return Math.max(rowHeight, Math.ceil((textCells(row.text) + 2) / Math.max(20, cols)) * rowHeight);
   }
 
   $: averageRowHeight =
     wrap && rows.length > 0
       ? rows.reduce((sum, row) => sum + rowHeightFor(row, columns), 0) / rows.length
-      : ROW_HEIGHT;
+      : rowHeight;
   // Virtual height is capped, so the scrollbar maps (approximately when the
   // cap is hit) to result indices instead of raw pixel offsets. This keeps the
   // projection usable for millions of matches without hitting the browser's
@@ -312,19 +326,13 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
     if (!scrollEl) {
       return;
     }
-    const canvas = document.createElement('canvas');
-    const context = canvas.getContext('2d');
-    if (context) {
-      context.font = `${boldFont ? 'bold ' : ''}${Math.max(10, fontSize - 1)}px ${fontFamily}`;
-      charWidth = context.measureText('0000000000').width / 10 || 7.2;
-    }
     const textWidth = Math.max(120, scrollEl.clientWidth - 100);
-    columns = Math.max(20, Math.floor(textWidth / charWidth));
+    columns = Math.max(20, Math.floor(textWidth / cellWidth(fontBox, dpr)));
   }
 
   let lastFontKey = '';
   $: if (scrollEl) {
-    const fontKey = `${fontSize}|${fontFamily}|${boldFont}`;
+    const fontKey = `${fontSize}|${fontFamily}|${boldFont}|${dpr}`;
     if (lastFontKey !== fontKey) {
       lastFontKey = fontKey;
       updateColumns();
@@ -499,8 +507,14 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
 
     loading = true;
     error = '';
-    const keepRows = preserveOnRefresh && rows.length > 0 && searchId !== null;
-    if (!keepRows) {
+    // A mark toggled or a live refresh keeps the result set: only the row flags
+    // and the marks/matches union move, so the rows and the scroll position
+    // stay, the way the desktop `AbstractLogView::updateData()` keeps its top
+    // line. Only a replaced result set drops them.
+    const keepLoadedWindow = keepsWindow(keepWindow, rows.length);
+    const previousLoadedFrom = loadedFrom;
+    const previousRowsLength = rows.length;
+    if (!keepLoadedWindow) {
       loadedFrom = 0;
       rows = [];
       selectedLine = -1;
@@ -525,7 +539,18 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
           allMarks = result.marks;
           total = allMarks.length;
           if (total > 0) {
-            await loadWindow(firstWindowIndex());
+            // The marks-only projection never reopens at a source line: the mark
+            // list is the whole result set, so the window only has to stay put.
+            const plan = planReload({
+              keepWindow,
+              follow,
+              previousLine: null,
+              nextTotal: total,
+              loadedFrom: previousLoadedFrom,
+              rowsLength: previousRowsLength,
+              page: PAGE,
+            });
+            await loadWindow(plan.targetFrom);
             if (seq !== countSeq) {
               return;
             }
@@ -554,16 +579,21 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
           ? Math.min(result.lineCount, displayLimit)
           : result.lineCount;
       if (nextTotal > 0) {
-        let targetFrom = follow ? Math.max(0, nextTotal - PAGE) : 0;
+        const plan = planReload({
+          keepWindow,
+          follow,
+          previousLine,
+          nextTotal,
+          loadedFrom: previousLoadedFrom,
+          rowsLength: previousRowsLength,
+          page: PAGE,
+        });
+        let targetFrom = plan.targetFrom;
         let revealIndex: number | null = null;
-        if (keepRows) {
-          targetFrom = follow
-            ? Math.max(0, nextTotal - PAGE)
-            : Math.min(loadedFrom, Math.max(0, nextTotal - rows.length));
-        } else if (previousLine !== null && !follow) {
+        if (plan.revealLine !== null) {
           // Desktop parity: a replaced search keeps the position of the result
           // the user was on.
-          revealIndex = await projectionIndexForLine(previousLine);
+          revealIndex = await projectionIndexForLine(plan.revealLine);
           if (seq !== countSeq || searchId !== requestSearchId) {
             return;
           }
@@ -1289,6 +1319,29 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
       viewportHeight = scrollEl.clientHeight;
       updateColumns();
     }
+
+    // xterm re-measures when the device pixel ratio changes, and the row
+    // height here follows the same formula, so a window moved to a display
+    // with another scale has to re-derive it too.
+    let dprQuery: MediaQueryList | null = null;
+    function onDprChange(): void {
+      dpr = window.devicePixelRatio;
+      watchDpr();
+    }
+    function watchDpr(): void {
+      dprQuery?.removeEventListener('change', onDprChange);
+      dprQuery = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
+      dprQuery.addEventListener('change', onDprChange);
+    }
+    watchDpr();
+
+    // A webfont that resolves after the first paint changes the em box, and
+    // with it the row height.
+    void document.fonts?.ready.then(() => {
+      fontBox = measureFont(fontSize, fontFamily);
+      updateColumns();
+    });
+
     selection = createSelection();
     selection?.attach();
     return () => {
@@ -1298,6 +1351,7 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
       selection = null;
       scrollEl?.removeEventListener('wheel', onWheel);
       scrollEl?.removeEventListener('dragstart', preventTextDrag);
+      dprQuery?.removeEventListener('change', onDprChange);
       if (scrollTimer) {
         window.clearTimeout(scrollTimer);
       }
@@ -1321,7 +1375,7 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
     class="filtered-scroll"
     bind:this={scrollEl}
     tabindex="-1"
-    style={`font-size:${Math.max(10, fontSize - 1)}px; font-family:${fontFamily}; font-weight:${boldFont ? 700 : 400}; padding-bottom:${ROW_HEIGHT}px`}
+    style={`font-size:${fontSize}px; font-family:${fontFamily}; font-weight:${boldFont ? 700 : 400}; padding-bottom:${rowHeight}px`}
     on:scroll={onScroll}
   >
     {#if error}
@@ -1350,8 +1404,8 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
           class:selected={rowIsSelected(index)}
           class:current={selectedLine === row.num}
           style={wrap
-            ? `height:${rowHeightFor(row)}px;line-height:${ROW_HEIGHT}px`
-            : `height:${ROW_HEIGHT}px;line-height:${ROW_HEIGHT}px`}
+            ? `height:${rowHeightFor(row)}px;line-height:${rowHeight}px`
+            : `height:${rowHeight}px;line-height:${rowHeight}px`}
           on:contextmenu={(event) => openContextMenu(event, index, row)}
           title={$t('filter.lineTitle', { line: row.num + 1 })}
         >

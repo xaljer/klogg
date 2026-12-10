@@ -59,6 +59,7 @@
   import { writeRichText } from '../lib/clipboard';
   import type { RecorderCommand, ShortcutMap } from '../lib/settings';
   import { DEFAULT_LINE_HEIGHT } from '../lib/typography';
+  import { maxFirstLineFor } from '../lib/scroll-range';
   import type { ThemeDefinition } from '../lib/theme';
   import {
     computeSelectionTimeDelta,
@@ -290,7 +291,7 @@
   }
   // The desktop scroll bar range is totalLines - visibleLines + 1: the last line
   // can be scrolled one row up, leaving a blank row at the bottom.
-  $: maxFirstLine = Math.max(0, totalLines - rows + 1);
+  $: maxFirstLine = maxFirstLineFor(totalLines, rows);
   $: if (firstLine > maxFirstLine) {
     firstLine = maxFirstLine;
   }
@@ -304,7 +305,9 @@
   }
 
   function scrollToBottom() {
-    firstLine = maxFirstLine;
+    // A growth handler has just updated the totals, which the derived range
+    // above has not seen yet, so the range is computed from them directly.
+    firstLine = maxFirstLineFor(totalLines, rows);
     currentLine = totalLines > 0 ? totalLines - 1 : null;
   }
 
@@ -355,12 +358,23 @@
     projectionRevision += 1;
   }
 
+  // The engine keeps a search's visibility across extendSearch, so a refresh
+  // that changes nothing has nothing to send: the filtered view reloads from
+  // the search completion path alone. Search ids are unique per server process,
+  // so the key only has to be dropped when the server itself may be a new one.
+  let appliedVisibilityKey = '';
+
   async function applyVisibility(id: number | null, keepWindow = false): Promise<void> {
     if (id === null) {
+      appliedVisibilityKey = '';
       reloadProjection(keepWindow);
       return;
     }
     const flags = visibilityFlags();
+    const key = `${id}:${flags.matches}:${flags.marks}:${flags.events}`;
+    if (key === appliedVisibilityKey) {
+      return;
+    }
     try {
       await api.call('search.setVisibility', {
         searchId: id,
@@ -368,6 +382,7 @@
         marks: flags.marks,
         events: flags.events,
       });
+      appliedVisibilityKey = key;
       reloadProjection(keepWindow);
     } catch (error) {
       notify.internal(error, 'search.setVisibility');
@@ -2299,6 +2314,7 @@
         const payload = event.payload as FileReindexedPayload;
         if (fileInfo && payload.fileId === fileInfo.fileId) {
           const changed = payload.totalLines !== totalLines;
+          const grew = payload.totalLines > totalLines;
           totalLines = payload.totalLines;
           fileInfo = {
             ...fileInfo,
@@ -2310,7 +2326,11 @@
             currentLine = payload.totalLines > 0 ? payload.totalLines - 1 : null;
           }
           frameRevision += 1;
-          reloadProjection(false);
+          // With an active search the filtered pane is refreshed by the search
+          // completion path; bumping the version here would blank it first.
+          if (!(liveSearch && searchId !== null && grew)) {
+            reloadProjection(false);
+          }
           if (indexingProgress !== null) {
             indexingProgress = null;
             statusMessage = '';
@@ -2378,6 +2398,8 @@
         break;
       }
       case 'stream.reset': {
+        // A reconnected server hands out its search ids from the start again.
+        appliedVisibilityKey = '';
         void refreshInfo();
         void refreshMarks(false);
         if (searchId !== null) {

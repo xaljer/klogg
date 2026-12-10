@@ -125,6 +125,9 @@ import { viewportWindow } from '../lib/viewport-fetch';
   // The raw window of the last successful fetch: a splitter drag only changes
   // the height, so it can be laid out again without a request.
   let frameWindow: FrameWindow | null = null;
+  // The state the last successful fetch answered: a repaint that changes none of
+  // it can lay the cached window out again instead of repeating the request.
+  let frameKey = '';
   let dragFrameHandle = 0;
   let dragFetchInFlight = false;
   let dragContentPending = false;
@@ -134,6 +137,11 @@ import { viewportWindow } from '../lib/viewport-fetch';
 
   function scheduleLiveRender(): void {
     if (liveRenderTimer) {
+      return;
+    }
+    if (renderFrame) {
+      // A user-driven frame is already queued for this flush and asks the server
+      // for exactly the state this pass would request again.
       return;
     }
     // Back off when the server/viewport path is slow: at GB sizes a fixed
@@ -1256,13 +1264,62 @@ import { viewportWindow } from '../lib/viewport-fetch';
     });
   }
 
+  /**
+   * Everything the composed frame depends on. A cursor move, an overlay
+   * relayout or the live pass that follows a user frame leaves it unchanged, so
+   * those repaints cost no round trip.
+   */
+  function frameKeyFor(): string {
+    return [
+      fileId,
+      searchId,
+      firstLine,
+      totalLines,
+      frameRevision,
+      frameCols(),
+      frameRows(),
+      wrap,
+      hOffset,
+      searchStartIndex,
+      searchEndIndex,
+      pattern,
+      searchRegex,
+      searchCase,
+      palette.text,
+      palette.base,
+      palette.dimmed,
+      palette.selectionText,
+      palette.selectionBack,
+      palette.matchFore,
+      palette.matchBack,
+      JSON.stringify(quickWords),
+    ].join('\u0000');
+  }
+
   async function render() {
+    const key = frameKeyFor();
+    if (frameWindow && key === frameKey) {
+      const cached = frameWindow;
+      paintRows(
+        buildRows(
+          cached.lines,
+          cached.wrap ? cached.cols : 0,
+          cached.wrap ? 0 : cached.hOffset,
+          cached.cols,
+        ),
+        cached.cols,
+        frameRows(),
+        null,
+      );
+      return;
+    }
     const fetched = await fetchWindow();
     if (!fetched || !term) {
       return;
     }
     const { frame } = fetched;
     frameWindow = frame;
+    frameKey = key;
     paintRows(
       buildRows(
         frame.lines,
@@ -1286,14 +1343,14 @@ import { viewportWindow } from '../lib/viewport-fetch';
     });
   }
 
-  function runDragFrame(): void {
+  function runDragFrame(windowLanded = false): void {
     if (!term || !api || fileId === null || disposed || !dragging) {
       return;
     }
     const grew = growTerminalRows();
     const contentPending = dragContentPending;
     dragContentPending = false;
-    if (!grew && !contentPending) {
+    if (!grew && !contentPending && !windowLanded) {
       // A shrink only clips the grid: the painted frame and the overlays stay
       // valid, and the release fit is what resizes it for real.
       return;
@@ -1331,10 +1388,15 @@ import { viewportWindow } from '../lib/viewport-fetch';
     visibleColumns: number;
   }): Promise<void> {
     dragFetchInFlight = true;
+    let landed = false;
     try {
       const fetched = await fetchWindow(params);
       if (fetched) {
+        // A drag asks for an enlarged window, so it never answers a steady-state
+        // frame key.
         frameWindow = fetched.frame;
+        frameKey = '';
+        landed = true;
       }
     } finally {
       dragFetchInFlight = false;
@@ -1342,7 +1404,9 @@ import { viewportWindow } from '../lib/viewport-fetch';
     if (disposed) {
       return;
     }
-    runDragFrame();
+    // Nothing else repaints the grid while the handle is held still, so the rows
+    // past the previous window would stay blank until the release fit.
+    runDragFrame(landed);
   }
 
   function onFileChanged() {
@@ -1350,6 +1414,7 @@ import { viewportWindow } from '../lib/viewport-fetch';
       return;
     }
     frameWindow = null;
+    frameKey = '';
     if (fileId === null) {
       selection?.reset();
       lineTextCache.clear();

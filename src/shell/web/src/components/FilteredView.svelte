@@ -37,6 +37,7 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
     scrollTopForIndex as mapIndexToScrollTop,
     virtualHeightFor,
   } from '../lib/virtual-scroll';
+  import { createFlagWindowCache } from '../lib/flag-window';
   import { keepsWindow, planReload } from '../lib/projection-reload';
   import { notify } from '../lib/notice';
 
@@ -113,6 +114,8 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
   let lastScrollClientHeight = 0;
   let resizeObserver: ResizeObserver | null = null;
   let loadSeq = 0;
+  // Gutter flags of the lines the current projection already answered.
+  const flagCache = createFlagWindowCache();
   let countSeq = 0;
   let scrollTimer = 0;
   let columns = 80;
@@ -633,6 +636,11 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
     }
   }
 
+  /** The state a line's flags were read from; another one drops the cache. */
+  function flagScope(): string {
+    return `${fileId}:${searchId}:${projectionRevision}`;
+  }
+
   async function loadWindow(fromIndex: number, totalOverride?: number): Promise<void> {
     const windowTotal = totalOverride ?? total;
     if (fileId === null || windowTotal <= 0) {
@@ -644,6 +652,8 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
     }
     const seq = ++loadSeq;
     const requestSearchId = searchId;
+    const scope = flagScope();
+    flagCache.sync(scope);
     const from = Math.min(Math.max(0, fromIndex), Math.max(0, windowTotal - 1));
     const count = Math.min(PAGE, windowTotal - from);
     if (count <= 0) {
@@ -664,30 +674,29 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
         return;
       }
       const numbers = result.lines.map((line) => line.num);
-      let flags: number[] = [];
-      if (numbers.length) {
+      const uncached = flagCache.missing(numbers);
+      if (uncached.length) {
         try {
           const flagResult = await api.call<{ flags: number[] }>('flags.getBatch', {
             fileId,
             searchId,
-            lines: numbers,
+            lines: uncached,
           });
-          flags = flagResult.flags;
+          flagCache.remember(scope, uncached, flagResult.flags);
         } catch (flagError) {
           if (seq === loadSeq && searchId === requestSearchId) {
             notify.internal(flagError, 'filtered.flags');
           }
-          flags = [];
         }
       }
       if (seq !== loadSeq || searchId !== requestSearchId) {
         return;
       }
       loadedFrom = from;
-      rows = result.lines.map((line, index) => ({
+      rows = result.lines.map((line) => ({
         num: line.num,
         text: line.text,
-        flags: flags[index] ?? 0,
+        flags: flagCache.get(line.num),
       }));
       rowTextCache.setWindow(
         from,
@@ -709,6 +718,8 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
       return;
     }
     const seq = ++loadSeq;
+    const scope = flagScope();
+    flagCache.sync(scope);
     const from = Math.min(Math.max(0, fromIndex), Math.max(0, total - 1));
     const count = Math.min(PAGE, total - from);
     if (count <= 0) {
@@ -725,28 +736,29 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
         lines: marks,
         ansi: 'strip',
       });
-      let flags: number[] = [];
-      try {
-        const flagResult = await api.call<{ flags: number[] }>('flags.getBatch', {
-          fileId,
-          searchId: null,
-          lines: marks,
-        });
-        flags = flagResult.flags;
-      } catch (flagError) {
-        if (seq === loadSeq) {
-          notify.internal(flagError, 'filtered.flags');
+      const uncached = flagCache.missing(marks);
+      if (uncached.length) {
+        try {
+          const flagResult = await api.call<{ flags: number[] }>('flags.getBatch', {
+            fileId,
+            searchId: null,
+            lines: uncached,
+          });
+          flagCache.remember(scope, uncached, flagResult.flags);
+        } catch (flagError) {
+          if (seq === loadSeq) {
+            notify.internal(flagError, 'filtered.flags');
+          }
         }
-        flags = [];
       }
       if (seq !== loadSeq) {
         return;
       }
       loadedFrom = from;
-      rows = result.lines.map((line, index) => ({
+      rows = result.lines.map((line) => ({
         num: line.num,
         text: line.text,
-        flags: flags[index] ?? 0,
+        flags: flagCache.get(line.num),
       }));
       rowTextCache.setWindow(
         from,

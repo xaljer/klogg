@@ -563,6 +563,101 @@ test('keeps the main viewport filled while dragging the splitter', async ({ page
   expect(chrome.hscroll).toBe(chrome.background);
 });
 
+test('fills the rows past the cached window before the splitter is released', async ({ page }) => {
+  test.setTimeout(60_000);
+  // The steady-state window is the grid plus a few lines, so a file longer than
+  // any grid makes a growing drag ask for an enlarged window.
+  const tallPath = path.join(fixtureRoot, 'tall.log');
+  const tallLines = Array.from(
+    { length: 400 },
+    (_, index) => `2026-01-01 00:00:00 line ${index + 1} payload`,
+  );
+  fs.writeFileSync(tallPath, `${tallLines.join('\n')}\n`);
+
+  try {
+    await installDefaults(page);
+    await openFile(page, tallPath);
+    await page.waitForTimeout(500);
+
+    const viewport = page.locator('.pane-slot.active .viewport');
+    if (!(await viewport.evaluate((element) => element.classList.contains('no-wrap')))) {
+      await page.locator('.pane-slot.active .toolbar button[title="自动折行"]').click();
+    }
+    await expect(viewport).toHaveClass(/no-wrap/);
+
+    let dragRenders = 0;
+    let dragging = false;
+    page.on('request', (request) => {
+      if (dragging && request.url().endsWith('/api/render.viewport')) {
+        dragRenders += 1;
+      }
+    });
+
+    const viewportState = () =>
+      page.evaluate(() => {
+        const host = document.querySelector('.pane-slot.active .terminal-host') as HTMLElement;
+        const rows = host.querySelectorAll('.xterm-rows > div');
+        const termRows =
+          (window as Window & { __kloggViewport?: { term?: { rows: number } } }).__kloggViewport
+            ?.term?.rows ?? 0;
+        // The last row may stay empty: the desktop lets the final line scroll
+        // one row up, so only the rows above it must carry text.
+        let blankRows = 0;
+        rows.forEach((row, index) => {
+          if (index < rows.length - 1 && (row.textContent ?? '').trim() === '') {
+            blankRows += 1;
+          }
+        });
+        const gutter = document.querySelector('.pane-slot.active .gutter');
+        return {
+          termRows,
+          paintedRows: rows.length,
+          blankRows,
+          gutterRows: gutter ? gutter.children.length : -1,
+        };
+      });
+
+    const initial = await viewportState();
+    const handle = await page.locator('.split-handle').boundingBox();
+    expect(handle).not.toBeNull();
+    const x = handle!.x + handle!.width / 2;
+    const startY = handle!.y + handle!.height / 2;
+    await page.mouse.move(x, startY);
+    await page.mouse.down();
+    dragging = true;
+    // One jump past the cached window, then the handle stays still: no later
+    // growth repaints the grid, so only the landed window can fill the new rows.
+    await page.mouse.move(x, startY + 300, { steps: 1 });
+
+    await expect
+      .poll(async () => (await viewportState()).termRows, { timeout: 5_000 })
+      .toBeGreaterThan(initial.termRows + 6);
+    await expect.poll(() => dragRenders, { timeout: 5_000 }).toBeGreaterThan(0);
+    // The enlarged window only helps once it is on screen: the rows past the
+    // previous one must fill while the button is still down.
+    await expect
+      .poll(async () => {
+        const state = await viewportState();
+        return state.blankRows === 0 && state.gutterRows === state.termRows;
+      }, { timeout: 5_000 })
+      .toBe(true);
+
+    const dragged = await viewportState();
+    expect(dragged.paintedRows).toBe(dragged.termRows);
+
+    await page.mouse.up();
+    dragging = false;
+    await expect
+      .poll(async () => {
+        const state = await viewportState();
+        return state.blankRows === 0 && state.gutterRows === state.termRows;
+      }, { timeout: 5_000 })
+      .toBe(true);
+  } finally {
+    fs.rmSync(tallPath, { force: true });
+  }
+});
+
 test('splitter can collapse either pane to zero and restores the extent', async ({ page }) => {
   await installDefaults(page);
   await openFile(page, alphaPath);
@@ -979,6 +1074,17 @@ function createTempLog(lineCount: number, stepMs = 1000): string {
     { length: lineCount },
     (_, index) =>
       `${new Date(start + index * stepMs).toISOString()} INFO temp line ${index + 1} worker=${index % 5}`,
+  );
+  fs.writeFileSync(file, `${lines.join('\n')}\n`, 'utf8');
+  tempLogs.push(file);
+  return file;
+}
+
+/** A log with explicit line texts, for shapes createTempLog cannot produce. */
+function createTempLogFrom(lines: string[]): string {
+  const file = path.join(
+    fixtureRoot,
+    `.tmp-lines-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.log`,
   );
   fs.writeFileSync(file, `${lines.join('\n')}\n`, 'utf8');
   tempLogs.push(file);
@@ -1931,6 +2037,26 @@ test('the selection interval badge follows the selected lines', async ({ page })
   await expect(page.locator('.pane-slot.active .selection-time')).toHaveAttribute(
     'data-label',
     '0 s',
+  );
+});
+
+test('the selection interval badge keeps a negative interval', async ({ page }) => {
+  await installDefaults(page);
+  // A log that is not ordered by time, like merged or interleaved sources: the
+  // last selected line is earlier than the first one.
+  await openFile(
+    page,
+    createTempLogFrom([
+      '2026-10-25T10:00:05.000Z INFO later line',
+      '2026-10-25T10:00:04.000Z INFO middle line',
+      '2026-10-25T10:00:01.000Z INFO earlier line',
+    ]),
+  );
+
+  await dragLogRows(page, 0, 2);
+  await expect(page.locator('.pane-slot.active .selection-time')).toHaveAttribute(
+    'data-label',
+    '-4 s',
   );
 });
 

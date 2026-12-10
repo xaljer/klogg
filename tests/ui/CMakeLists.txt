@@ -10,6 +10,7 @@ if(NOT APPLE)
     LIST(APPEND UI_TEST_SOURCES  ${CMAKE_CURRENT_SOURCE_DIR}/mainwindow_test.cpp)
     LIST(APPEND UI_TEST_SOURCES  ${CMAKE_CURRENT_SOURCE_DIR}/screenshot_test.cpp)
     LIST(APPEND UI_TEST_SOURCES  ${CMAKE_CURRENT_SOURCE_DIR}/perf_repro_test.cpp)
+    LIST(APPEND UI_TEST_SOURCES  ${CMAKE_CURRENT_SOURCE_DIR}/perf_compare_test.cpp)
 endif()
 
 add_executable(klogg_itests ${UI_TEST_SOURCES} ${BACKWARD_ENABLE})

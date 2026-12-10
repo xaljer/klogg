@@ -208,7 +208,7 @@ test('zoned ends compare on the absolute instant', () => {
   assert.equal(delta.deltaUs, 1_000_000);
 });
 
-test('a single line, a missing timestamp or a negative span produces no delta', () => {
+test('a single line or a missing timestamp produces no delta', () => {
   assert.equal(deltaOf(['2026-10-25 10:00:00 only line']), null);
   assert.equal(
     deltaOf(['2026-10-25 10:00:00 a', '2026-10-25 10:00:01 b'], 1),
@@ -217,11 +217,29 @@ test('a single line, a missing timestamp or a negative span produces no delta', 
   );
   assert.equal(deltaOf(['plain a', 'plain b']), null);
   assert.equal(deltaOf(['plain a', '2026-10-25 10:00:00 b']), null);
-  assert.equal(
-    deltaOf(['2026-10-25 10:00:02 a', '2026-10-25 10:00:01 b']),
-    null,
-    'end before start',
-  );
+});
+
+test('an end before the start reports a negative interval', () => {
+  // Merged and interleaved logs are not ordered by time; hiding the badge made
+  // the feature look broken on them.
+  const delta = deltaOf(['2026-10-25 10:00:02 a', '2026-10-25 10:00:01 b']);
+  assert.ok(delta);
+  assert.equal(delta.deltaUs, -1_000_000);
+  assert.deepEqual(delta.parts, [{ value: '-1', unit: 's' }]);
+  assert.equal(labelOf(delta), '-1 s');
+  assert.equal(delta.formatId, 'iso8601');
+});
+
+test('a negative interval keeps the sign on the largest part', () => {
+  assert.deepEqual(formatDuration(-999), [{ value: '-999', unit: 'us' }]);
+  assert.deepEqual(formatDuration(-1_500_000), [{ value: '-1.5', unit: 's' }]);
+  assert.deepEqual(formatDuration(-70_000_000), [
+    { value: '-1', unit: 'm' },
+    { value: '10', unit: 's' },
+  ]);
+  assert.equal(formatDurationParts(formatDuration(-90_000_000_000)), '-25 h');
+  // Zero stays unsigned: there is no direction to report.
+  assert.deepEqual(formatDuration(0), [{ value: '0', unit: 's' }]);
 });
 
 test('lines sharing one timestamp report a zero interval', () => {

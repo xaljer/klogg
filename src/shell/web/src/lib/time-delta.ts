@@ -22,6 +22,7 @@ export interface DurationPart {
 }
 
 export interface SelectionTimeDelta {
+  /** End minus start; negative when the last line is earlier than the first. */
   deltaUs: number;
   /** Units from the largest non-zero one down, at most three (h, m, s). */
   parts: DurationPart[];
@@ -339,24 +340,33 @@ function trimTrailingZeros(value: number): string {
 // Largest non-zero unit first, at most three parts (h, m, s). Only the smallest
 // shown unit keeps decimals, so a minute-scale interval reads "1 m 10.235 s"
 // instead of a bare "70 s". Trailing zero parts are dropped, interior ones are
-// kept ("1 h 0 m 5 s") so a part never reads as a smaller unit than it is.
+// kept ("1 h 0 m 5 s") so a part never reads as a smaller unit than it is. A
+// negative interval keeps its sign on the largest part.
 export function formatDuration(deltaUs: number): DurationPart[] {
+  const parts = formatMagnitude(Math.abs(deltaUs));
+  if (deltaUs < 0 && parts.length > 0) {
+    parts[0] = { value: '-' + parts[0].value, unit: parts[0].unit };
+  }
+  return parts;
+}
+
+function formatMagnitude(micros: number): DurationPart[] {
   // Lines written in the same millisecond are a valid interval, not a missing
   // one: show it as "0 s" instead of hiding the badge.
-  if (deltaUs <= 0) {
+  if (micros === 0) {
     return [{ value: '0', unit: 's' }];
   }
-  if (deltaUs < MICROS_PER_MILLI) {
-    return [{ value: String(Math.round(deltaUs)), unit: 'us' }];
+  if (micros < MICROS_PER_MILLI) {
+    return [{ value: String(Math.round(micros)), unit: 'us' }];
   }
-  if (deltaUs < MICROS_PER_SECOND) {
-    return [{ value: trimTrailingZeros(deltaUs / MICROS_PER_MILLI), unit: 'ms' }];
+  if (micros < MICROS_PER_SECOND) {
+    return [{ value: trimTrailingZeros(micros / MICROS_PER_MILLI), unit: 'ms' }];
   }
-  if (deltaUs < 60 * MICROS_PER_SECOND) {
-    return [{ value: trimTrailingZeros(deltaUs / MICROS_PER_SECOND), unit: 's' }];
+  if (micros < 60 * MICROS_PER_SECOND) {
+    return [{ value: trimTrailingZeros(micros / MICROS_PER_SECOND), unit: 's' }];
   }
 
-  const totalSeconds = deltaUs / MICROS_PER_SECOND;
+  const totalSeconds = micros / MICROS_PER_SECOND;
   const hours = Math.floor(totalSeconds / 3600);
   const minutes = Math.floor((totalSeconds - hours * 3600) / 60);
   const seconds = totalSeconds - hours * 3600 - minutes * 60;
@@ -418,13 +428,11 @@ export function computeSelectionTimeDelta(
     return null;
   }
 
+  // Lines of one millisecond share a timestamp, which is a real zero interval.
+  // An end before the start means the file is not ordered by time: the sign keeps
+  // that visible instead of hiding the badge, because merged and interleaved logs
+  // reach this constantly.
   const deltaUs = end.parsed.micros - start.parsed.micros;
-  // Lines of one millisecond share a timestamp, which is a real zero interval;
-  // an end before the start means the file is not ordered by time and the two
-  // values are not a duration.
-  if (deltaUs < 0) {
-    return null;
-  }
 
   return {
     deltaUs,

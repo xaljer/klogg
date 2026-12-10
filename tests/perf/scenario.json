@@ -1,0 +1,8 @@
+{
+  "fixture": { "baselineMb": 800, "seed": 20261206 },
+  "pattern": "ERROR",
+  "window": { "width": 1440, "height": 900 },
+  "growth": { "seconds": 300, "bytes": 134217728 },
+  "scroll": { "seconds": 10 },
+  "drag": { "steps": 20 }
+}

@@ -65,6 +65,7 @@ static const std::vector<std::string> kAnsiFullLines = {
 };
 
 struct BenchResult {
+    const char* id;
     const char* name;
     int64_t totalLines;
     double totalUs;
@@ -72,7 +73,7 @@ struct BenchResult {
     double linesPerMs;
 };
 
-static BenchResult bench( const char* name, const std::vector<std::string>& lines,
+static BenchResult bench( const char* id, const char* name, const std::vector<std::string>& lines,
                           AnsiProcessing mode, int rounds )
 {
     std::mt19937 rng( 42 );
@@ -92,7 +93,7 @@ static BenchResult bench( const char* name, const std::vector<std::string>& line
 
     const auto us = std::chrono::duration_cast<std::chrono::microseconds>( t1 - t0 ).count();
 
-    return { name,          rounds,
+    return { id,            name,          rounds,
              static_cast<double>( us ),        static_cast<double>( us ) * 1000.0 / rounds,
              static_cast<double>( rounds ) / static_cast<double>( us ) * 1000.0 };
 }
@@ -113,26 +114,33 @@ static void printResult( const BenchResult& r )
               << std::fixed << std::setprecision( 1 ) << r.linesPerMs << std::endl;
 }
 
+// One `metric,value,unit` line per measurement, next to the human table: the
+// perf runner records these and diffs them across runs.
+static void printMetric( const char* name, double value, const char* unit )
+{
+    std::cout << name << ',' << value << ',' << unit << std::endl;
+}
+
 int main()
 {
     static const int kRounds = 100000;
 
     std::vector<BenchResult> results;
 
-    results.push_back( bench( "None mode (fast path)", kPlainLines, AnsiProcessing::None,
-                              kRounds ) );
-    results.push_back(
-        bench( "Plain lines, StripOnly", kPlainLines, AnsiProcessing::StripOnly, kRounds ) );
-    results.push_back(
-        bench( "Plain lines, RenderColors", kPlainLines, AnsiProcessing::RenderColors, kRounds ) );
-    results.push_back( bench( "Simple ANSI, StripOnly", kAnsiSimpleLines,
+    results.push_back( bench( "none_fast_path", "None mode (fast path)", kPlainLines,
+                              AnsiProcessing::None, kRounds ) );
+    results.push_back( bench( "plain_strip", "Plain lines, StripOnly", kPlainLines,
                               AnsiProcessing::StripOnly, kRounds ) );
-    results.push_back( bench( "Simple ANSI, RenderColors", kAnsiSimpleLines,
+    results.push_back( bench( "plain_render", "Plain lines, RenderColors", kPlainLines,
                               AnsiProcessing::RenderColors, kRounds ) );
-    results.push_back(
-        bench( "Full ANSI, StripOnly", kAnsiFullLines, AnsiProcessing::StripOnly, kRounds ) );
-    results.push_back(
-        bench( "Full ANSI, RenderColors", kAnsiFullLines, AnsiProcessing::RenderColors, kRounds ) );
+    results.push_back( bench( "simple_strip", "Simple ANSI, StripOnly", kAnsiSimpleLines,
+                              AnsiProcessing::StripOnly, kRounds ) );
+    results.push_back( bench( "simple_render", "Simple ANSI, RenderColors", kAnsiSimpleLines,
+                              AnsiProcessing::RenderColors, kRounds ) );
+    results.push_back( bench( "full_strip", "Full ANSI, StripOnly", kAnsiFullLines,
+                              AnsiProcessing::StripOnly, kRounds ) );
+    results.push_back( bench( "full_render", "Full ANSI, RenderColors", kAnsiFullLines,
+                              AnsiProcessing::RenderColors, kRounds ) );
 
     // Estimate per-frame cost (100 visible lines)
     const auto perFrameUs
@@ -150,6 +158,14 @@ int main()
         std::cout << std::left << std::setw( 40 ) << r.name << std::right << std::setw( 10 )
                   << std::fixed << std::setprecision( 1 ) << perFrameUs( r ) << " us/frame"
                   << std::endl;
+    }
+
+    std::cout << std::endl;
+    for ( const auto& r : results ) {
+        const std::string prefix = r.id;
+        printMetric( ( prefix + "_ns_per_line" ).c_str(), r.nsPerLine, "ns/line" );
+        printMetric( ( prefix + "_lines_per_ms" ).c_str(), r.linesPerMs, "lines/ms" );
+        printMetric( ( prefix + "_frame_us" ).c_str(), perFrameUs( r ), "us/frame" );
     }
 
     return 0;

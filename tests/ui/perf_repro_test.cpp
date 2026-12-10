@@ -31,144 +31,16 @@
 //   KLOGG_PERF_REPRO_FILE=D:/workspace/klogg/build/biglog_manual_test.log
 //   klogg_itests "[perf_repro]"
 
-#include <chrono>
-
 #include <catch2/catch.hpp>
 
 #include <QEventLoop>
 #include <QFileInfo>
-#include <QSignalSpy>
-#include <QSplitter>
 #include <QTemporaryFile>
-#include <QTest>
 #include <QTimer>
 
-#include "test_utils.h"
+#include "perf_fixture.h"
 
-#include "klogg/api.h"
-
-#include "apisession.h"
 #include "configuration.h"
-#include "crawlerwidget.h"
-#include "log.h"
-#include "log_qt.h"
-#include "mainwindow.h"
-#include "session.h"
-#include "tabbedcrawlerwidget.h"
-#include "uitracing.h"
-
-namespace {
-
-struct PerfReproAccess;
-
-// Perfetto event names must be static strings, so the marker is a macro:
-// the literal stays at the call site. Instant marker first, wall-clock log
-// second: the marker is what the trace slicing keys on
-#define PHASE_MARKER( name )                                                                       \
-    do {                                                                                           \
-        KLOGG_UI_TRACE_INSTANT( name );                                                            \
-        LOG_WARNING << "perf_repro phase: " name;                                                  \
-    } while ( false )
-
-} // namespace
-
-template <>
-struct CrawlerWidget::access_by<PerfReproAccess> {
-    // Non-owning: the crawler is owned by the MainWindow tab widget
-    CrawlerWidget* crawler = nullptr;
-
-    bool isLoadingFinished() const
-    {
-        return !crawler->loadingInProgress_;
-    }
-
-    LinesCount mainLines() const
-    {
-        return static_cast<const AbstractLogView*>( crawler->logMainView_ )->getNbLine();
-    }
-
-    LinesCount filteredLines() const
-    {
-        return static_cast<const AbstractLogView*>( crawler->filteredView_ )->getNbLine();
-    }
-
-    int height() const
-    {
-        return crawler->height();
-    }
-
-    // Drag the main/filtered splitter handle (moveSplitter is protected on
-    // QSplitter; a friend of CrawlerWidget reaches it through the crawler)
-    void dragSplitter( int pos )
-    {
-        crawler->moveSplitter( pos, 1 );
-    }
-
-    // Click Search and wait for the fresh SearchId to reach 100% on the API
-    void runSearchAndWait( const QString& pattern )
-    {
-        const auto previousSearch = crawler->currentSearchId_;
-        crawler->searchLineEdit_->clearEditText();
-        QTest::keyClicks( crawler->searchLineEdit_, pattern );
-        PHASE_MARKER( "search:click" );
-        QTest::mouseClick( crawler->searchButton_, Qt::LeftButton );
-
-        waitUiState(
-            [ & ] {
-                const auto& current = crawler->currentSearchId_;
-                if ( !current || current == previousSearch ) {
-                    return false;
-                }
-                const auto progress = klogg::ui::apiSession().searchProgress( *current );
-                return progress && progress->progress >= 1.0f;
-            },
-            300000 );
-        PHASE_MARKER( "search:done" );
-    }
-};
-
-namespace {
-
-struct PerfReproFixture {
-    std::shared_ptr<Session> appSession = std::make_shared<Session>();
-    std::unique_ptr<MainWindow> window;
-    CrawlerWidget::access_by<PerfReproAccess> crawler;
-
-    bool openFile( const QString& fileName, LinesCount::UnderlyingType minExpectedLines )
-    {
-        WindowSession windowSession{ appSession, "PerfRepro", 0 };
-        window.reset( new MainWindow( windowSession ) );
-        window->resize( 1280, 800 );
-        window->show();
-        QTest::qWait( 200 );
-
-        // Run the load inside the event loop like the mainwindow harness
-        QEventLoop loop;
-        QTimer::singleShot( 0, window.get(), [ this, &fileName, &loop ] {
-            window->loadInitialFile( fileName, false );
-            loop.quit();
-        } );
-        loop.exec();
-
-        auto* tabs = window->findChild<TabbedCrawlerWidget*>();
-        if ( tabs == nullptr || !waitUiState( [ & ] { return tabs->count() == 1; } ) ) {
-            LOG_ERROR << "no crawler tab after load";
-            return false;
-        }
-
-        crawler.crawler = qobject_cast<CrawlerWidget*>( tabs->widget( 0 ) );
-        if ( crawler.crawler == nullptr ) {
-            LOG_ERROR << "tab widget is not a CrawlerWidget";
-            return false;
-        }
-
-        return waitUiState(
-                   [ & ] { return crawler.mainLines().get() >= minExpectedLines; }, 300000 )
-               && waitUiState( [ & ] { return crawler.isLoadingFinished(); }, 300000 );
-    }
-};
-
-} // namespace
 
 TEST_CASE( "perf repro: resize, search click, tab switch on a big file", "[perf_repro]" )
 {
@@ -181,7 +53,7 @@ TEST_CASE( "perf repro: resize, search click, tab switch on a big file", "[perf_
         ? qEnvironmentVariable( "KLOGG_PERF_REPRO_PATTERN" )
         : QStringLiteral( "0" );
 
-    PerfReproFixture fixture;
+    klogg_perf::CrawlerFixture fixture;
     REQUIRE( fixture.openFile( reproFile, 1000000 ) );
     PHASE_MARKER( "loaded" );
 
@@ -197,7 +69,7 @@ TEST_CASE( "perf repro: resize, search click, tab switch on a big file", "[perf_
     PHASE_MARKER( "resize:done" );
 
     // Phase 2: click Search (filtered view empties, then results flow in)
-    fixture.crawler.runSearchAndWait( pattern );
+    REQUIRE( fixture.crawler.runSearchAndWait( pattern ) );
     QTest::qWait( 500 );
     LOG_WARNING << "perf_repro filtered lines: " << fixture.crawler.filteredLines();
 
@@ -218,7 +90,7 @@ TEST_CASE( "perf repro: resize, search click, tab switch on a big file", "[perf_
     fixture.crawler.crawler->applyConfiguration();
     QTest::qWait( 200 );
 
-    fixture.crawler.runSearchAndWait( pattern );
+    REQUIRE( fixture.crawler.runSearchAndWait( pattern ) );
     PHASE_MARKER( "search2:done" );
 
     config.setOverviewVisible( wasOverviewVisible );

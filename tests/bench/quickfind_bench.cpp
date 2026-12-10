@@ -101,6 +101,13 @@ double timeUs( const std::function<void()>& fn )
            / 1000.0;
 }
 
+// One `metric,value,unit` line per measurement, next to the human table: the
+// perf runner records these and diffs them across runs.
+void printMetric( const char* name, double value, const char* unit )
+{
+    std::cout << name << ',' << value << ',' << unit << std::endl;
+}
+
 void benchForwardScan()
 {
     constexpr size_t kLines = 500000;
@@ -132,10 +139,12 @@ void benchForwardScan()
               << std::right << std::setw( 12 ) << static_cast<int64_t>( usRegexOnly ) << " us"
               << std::setw( 10 ) << std::fixed << std::setprecision( 1 )
               << usRegexOnly * 1000.0 / kLines << " ns/line" << std::endl;
+    printMetric( "forward_scan_regex_ns_per_line", usRegexOnly * 1000.0 / kLines, "ns/line" );
     std::cout << std::left << std::setw( 44 ) << "Forward scan, absent term (+ANSI display)"
               << std::right << std::setw( 12 ) << static_cast<int64_t>( usWithAnsi ) << " us"
               << std::setw( 10 ) << std::fixed << std::setprecision( 1 )
               << usWithAnsi * 1000.0 / kLines << " ns/line" << std::endl;
+    printMetric( "forward_scan_ansi_ns_per_line", usWithAnsi * 1000.0 / kLines, "ns/line" );
 }
 
 void benchBackwardPathological()
@@ -165,10 +174,12 @@ void benchBackwardPathological()
               << std::right << std::setw( 12 ) << static_cast<int64_t>( usRegex ) << " us"
               << std::setw( 10 ) << std::fixed << std::setprecision( 1 )
               << usRegex * 1000.0 / kRounds << " ns/call" << std::endl;
+    printMetric( "backward_regex_ns_per_call", usRegex * 1000.0 / kRounds, "ns/call" );
     std::cout << std::left << std::setw( 44 ) << "Backward 10k-match line (plain lastIndexOf)"
               << std::right << std::setw( 12 ) << static_cast<int64_t>( usPlain ) << " us"
               << std::setw( 10 ) << std::fixed << std::setprecision( 1 )
               << usPlain * 1000.0 / kRounds << " ns/call" << std::endl;
+    printMetric( "backward_plain_ns_per_call", usPlain * 1000.0 / kRounds, "ns/call" );
 }
 
 void benchHighlightRecompute()
@@ -208,15 +219,16 @@ void benchHighlightRecompute()
         }
     } );
 
-    const auto report = [ & ]( const char* name, double us ) {
+    const auto report = [ & ]( const char* id, const char* name, double us ) {
         const double usPerFrame = us / kFrames;
         std::cout << std::left << std::setw( 44 ) << name << std::right << std::setw( 12 )
                   << static_cast<int64_t>( us ) << " us" << std::setw( 10 ) << std::fixed
                   << std::setprecision( 2 ) << usPerFrame << " us/frame" << std::endl;
+        printMetric( ( std::string( id ) + "_us_per_frame" ).c_str(), usPerFrame, "us/frame" );
     };
 
-    report( "Highlight recompute, all lines match", usAll );
-    report( "Highlight recompute, no lines match", usNone );
+    report( "highlight_all", "Highlight recompute, all lines match", usAll );
+    report( "highlight_none", "Highlight recompute, no lines match", usNone );
 }
 
 //
@@ -381,7 +393,7 @@ QString generateChannelFile()
     return filePath;
 }
 
-void reportScan( const char* name, double us, uint64_t lines )
+void reportScan( const char* id, const char* name, double us, uint64_t lines )
 {
     std::cout << std::left << std::setw( 44 ) << name << std::right << std::setw( 12 )
               << static_cast<int64_t>( us ) << " us" << std::setw( 10 ) << std::fixed
@@ -389,6 +401,12 @@ void reportScan( const char* name, double us, uint64_t lines )
               << std::setw( 12 )
               << static_cast<int64_t>( us > 0 ? static_cast<double>( lines ) * 1e6 / us : 0 )
               << " lines/s" << std::endl;
+
+    const std::string prefix = id;
+    printMetric( ( prefix + "_ns_per_line" ).c_str(),
+                 us * 1000.0 / static_cast<double>( lines ), "ns/line" );
+    printMetric( ( prefix + "_lines_per_s" ).c_str(),
+                 us > 0 ? static_cast<double>( lines ) * 1e6 / us : 0.0, "lines/s" );
 }
 
 void benchDataSourceChannels()
@@ -430,14 +448,16 @@ void benchDataSourceChannels()
         const auto result = legacyScanForward( *logData, absentMatcher );
         matchCount += result.isValid() ? 1u : 0u;
     } );
-    reportScan( "Full scan, absent term (pre-B6 per-line native)", usLegacy, ChannelFileLines );
+    reportScan( "full_scan_legacy", "Full scan, absent term (pre-B6 per-line native)", usLegacy,
+                ChannelFileLines );
 
     const double usNative = timeUs( [ & ] {
         const auto result = QuickFindEngine::searchForward(
             nativeSource, absentMatcher, FilePosition{ 0_lnum, 0_lcol }, noInterrupt, noProgress );
         matchCount += result.match.isValid() ? 1u : 0u;
     } );
-    reportScan( "Full scan, absent term (B6 engine, native source)", usNative, ChannelFileLines );
+    reportScan( "full_scan_native", "Full scan, absent term (B6 engine, native source)", usNative,
+                ChannelFileLines );
 
     auto session = klogg::api::Session::create();
     if ( !session ) {
@@ -458,7 +478,8 @@ void benchDataSourceChannels()
             apiSource, absentMatcher, FilePosition{ 0_lnum, 0_lcol }, noInterrupt, noProgress );
         matchCount += result.match.isValid() ? 1u : 0u;
     } );
-    reportScan( "Full scan, absent term (B6 engine, API source)", usApi, ChannelFileLines );
+    reportScan( "full_scan_api", "Full scan, absent term (B6 engine, API source)", usApi,
+                ChannelFileLines );
 
     // Same match through all three channels proves the switch is faithful
     QuickFindPattern sentinelPattern;
@@ -485,6 +506,7 @@ void benchDataSourceChannels()
               << std::setw( 12 ) << ( agree ? "OK" : "MISMATCH" ) << " line "
               << ( nativeHit.isValid() ? static_cast<int64_t>( nativeHit.line().get() ) : -1 )
               << std::endl;
+    printMetric( "sentinel_agree", agree ? 1.0 : 0.0, "bool" );
 
     ( *session )->closeFile( opened->id );
     QFile::remove( filePath );

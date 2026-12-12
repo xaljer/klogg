@@ -112,7 +112,7 @@ function summarizeFrames(frames) {
 }
 
 function summarizeFiltered(samples) {
-  const heights = samples.map((s) => s.scrollHeight).filter((v) => v !== null);
+  const windowRows = samples.map((s) => s.windowRows).filter((v) => v !== null);
   const rowCounts = samples.map((s) => s.filteredRows);
   return {
     samples: samples.length,
@@ -120,7 +120,7 @@ function summarizeFiltered(samples) {
     emptyRowTotal: samples.reduce((sum, s) => sum + s.filteredEmpty, 0),
     rowsMin: rowCounts.length ? Math.min.apply(null, rowCounts) : null,
     rowsMax: rowCounts.length ? Math.max.apply(null, rowCounts) : null,
-    maxScrollHeight: maxOf(heights),
+    maxWindowRows: maxOf(windowRows),
   };
 }
 
@@ -256,7 +256,6 @@ function countMatchingLines(filePath) {
         if (i === 0) firstLine = Number.parseInt(rows[i].dataset.line || '-1', 10);
         lastLine = Number.parseInt(rows[i].dataset.line || '-1', 10);
       }
-      const scroll = document.querySelector('.pane-slot.active .filtered-scroll');
       const gutter = document.querySelector('.pane-slot.active .gutter');
       // A projection that drops to zero rows while a search is live is a visible
       // flash, so the span is timed instead of only counted.
@@ -275,8 +274,8 @@ function countMatchingLines(filePath) {
         filteredEmpty,
         firstLine,
         lastLine,
-        scrollHeight: scroll ? scroll.scrollHeight : null,
-        scrollTop: scroll ? scroll.scrollTop : null,
+        windowRows: window.__kloggFiltered ? window.__kloggFiltered.state.window.count : null,
+        first: window.__kloggFiltered ? window.__kloggFiltered.state.first : null,
         mainLastGutter:
           gutter && gutter.children.length
             ? gutter.children[gutter.children.length - 1].textContent || ''
@@ -408,17 +407,17 @@ function countMatchingLines(filePath) {
     window.__probe.phase = 'filteredScroll';
   });
   const scrollInfo = await page.evaluate(async () => {
-    const scroll = document.querySelector('.pane-slot.active .filtered-scroll');
-    if (!scroll) return null;
-    const out = { scrollHeight: scroll.scrollHeight, stops: [] };
+    const list = window.__kloggFiltered;
+    if (!list) return null;
+    const total = list.state.total;
+    const out = { total, stops: [] };
     for (const fraction of [0.5, 1]) {
-      scroll.scrollTop = Math.round(scroll.scrollHeight * fraction);
-      scroll.dispatchEvent(new Event('scroll'));
+      await list.seek(Math.floor(total * fraction));
       await new Promise((resolve) => setTimeout(resolve, 700));
       const rows = document.querySelectorAll('.pane-slot.active .filtered-row');
       out.stops.push({
         fraction,
-        scrollTop: scroll.scrollTop,
+        first: list.state.first,
         rows: rows.length,
         firstLine: rows.length ? Number.parseInt(rows[0].dataset.line || '-1', 10) : -1,
         lastLine: rows.length
@@ -635,8 +634,8 @@ function countMatchingLines(filePath) {
   const reindexCount = slotFor('growth', 'file.checkChanges').count;
   const extendCount = slotFor('growth', 'search.extend').count;
 
-  const maxScrollHeight = maxOf(
-    probe.samples.map((s) => s.scrollHeight).filter((v) => v !== null),
+  const maxWindowRows = maxOf(
+    probe.samples.map((s) => s.windowRows).filter((v) => v !== null),
   );
   const growthSpans = (probe.emptySpans || []).filter((s) => s.phase === 'growth');
 
@@ -685,7 +684,7 @@ function countMatchingLines(filePath) {
       searchRunCount: slotFor('growth', 'search.run').count,
       extendCount,
       reindexCount,
-      maxScrollHeight,
+      maxWindowRows,
       emptySpans: {
         count: growthSpans.length,
         maxMs: maxOf(growthSpans.map((s) => s.ms)),
@@ -791,8 +790,8 @@ function countMatchingLines(filePath) {
           ' ms)',
       );
     }
-    if (report.growth.maxScrollHeight !== null && report.growth.maxScrollHeight > 8100000) {
-      failures.push('filtered scrollHeight ' + report.growth.maxScrollHeight + ' px over the 8M px cap');
+    if (report.growth.maxWindowRows !== null && report.growth.maxWindowRows > 2000) {
+      failures.push('filtered window ' + report.growth.maxWindowRows + ' rows over the 2000 row cap');
     }
     if (report.growth.finalSearchTotal !== report.growth.expectedFinalTotal) {
       failures.push(

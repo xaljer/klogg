@@ -15,11 +15,7 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
     type SelectionContextRequest,
     type SelectionPayload,
   } from '../lib/selection/payload';
-  import {
-    centeredWindowStart,
-    sortedIndexAtOrBefore,
-    windowContains,
-  } from '../lib/selection/projection-window';
+  import { sortedIndexAtOrBefore, windowContains } from '../lib/selection/projection-window';
   import { toHtmlColor } from '../lib/highlighters';
   import type { HighlightRule, LineData, QuickHighlighterDef } from '../lib/types';
   import { LineFlagEvent, LineFlagMark, LineFlagMatch } from '../lib/types';
@@ -32,14 +28,16 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
   } from '../lib/typography';
   import { measureFont } from '../lib/font-metrics';
   import {
-    indexAtScrollTop as mapScrollTopToIndex,
-    pixelPerRowFor,
-    scrollTopForIndex as mapIndexToScrollTop,
-    virtualHeightFor,
-  } from '../lib/virtual-scroll';
+    createScrollModel,
+    type ScrollModelState,
+    type ScrollPlan,
+    type WindowPolicy,
+  } from '../lib/scroll-model';
   import { createFlagWindowCache } from '../lib/flag-window';
-  import { keepsWindow, planReload } from '../lib/projection-reload';
+  import { keepsWindow, planReload, type ReloadPlanInput } from '../lib/projection-reload';
   import { notify } from '../lib/notice';
+  import type { Palette } from '../lib/theme';
+  import Minimap from './Minimap.svelte';
 
   export let api: ApiClient;
   export let fileId: number | null = null;
@@ -59,6 +57,7 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
   export let displayLimit: number | null = null;
   export let wrap = false;
   export let follow = false;
+  export let palette: Palette;
   export let fontSize = 13;
   export let fontFamily = '"Cascadia Mono", Consolas, monospace';
   export let boldFont = false;
@@ -88,10 +87,12 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
   $: fontBox = measureFont(fontSize, fontFamily);
   $: rowHeight = cellHeight(fontBox, lineHeight, dpr);
 
-  const PAGE = 200;
-  // Chromium clamps element heights around 2^25 px; keep a safe margin so a
-  // million-match projection still has a usable scrollbar.
-  const MAX_SCROLL_HEIGHT = 8_000_000;
+  // Rows read around the first visible row: the floor keeps a short pane from
+  // re-reading on every row, the lead keeps rows above it for a small scroll
+  // back, and the cap stays inside the server's per-request limit.
+  const PROJECTION_POLICY: WindowPolicy = { lead: 8, overscan: 12, cap: 2000, floor: 200 };
+  const model = createScrollModel(PROJECTION_POLICY);
+  let scroll: ScrollModelState = model.state;
 
   let total = 0;
   let loadedFrom = 0;
@@ -108,18 +109,22 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
   let selectionRange: SelectionRange | null = null;
   let scrollEl: HTMLDivElement;
   let viewportHeight = 0;
-  // Client height of the scroll container as last reported by its observer: a
-  // horizontal scrollbar changes it after the rows render, which moves the
-  // bottom of the list out of the anchored scroll position.
-  let lastScrollClientHeight = 0;
   let resizeObserver: ResizeObserver | null = null;
-  let loadSeq = 0;
+  // Window reads in flight; the loading state must not outlive the last one,
+  // not even when a read is dropped because nobody waits for it any more.
+  let readsInFlight = 0;
+
   // Gutter flags of the lines the current projection already answered.
   const flagCache = createFlagWindowCache();
   let countSeq = 0;
-  let scrollTimer = 0;
   let columns = 80;
   let zoomAccumulator = 0;
+  // Wheel notches are summed into one move per frame.
+  let wheelRows = 0;
+  let wheelFrame = 0;
+  // The gesture is over once no notch has arrived for this long.
+  const WHEEL_IDLE_MS = 120;
+  let wheelIdle = 0;
 
   function onWheel(event: WheelEvent): void {
     if (event.ctrlKey || event.metaKey) {
@@ -153,7 +158,91 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
       if (event.deltaY !== 0) {
         stepScroll(direction, Math.max(1, Math.round(scrollEl.clientHeight / averageRowHeight) - 1));
       }
+      return;
     }
+    if (event.shiftKey || event.deltaY === 0) {
+      // Shift turns the wheel into the pane's horizontal scroll, which the
+      // browser still owns.
+      return;
+    }
+    // The list has no native vertical scrolling, so the wheel moves the
+    // model. Notches are summed into one move per frame, which also keeps a
+    // gesture that keeps coming back for the same rows from multiplying reads.
+    if (event.deltaX === 0) {
+      event.preventDefault();
+    }
+    wheelRows +=
+      event.deltaMode === 1
+        ? event.deltaY
+        : event.deltaMode === 2
+          ? event.deltaY * visibleRows()
+          : event.deltaY / Math.max(1, averageRowHeight);
+    if (!wheelFrame) {
+      wheelFrame = window.requestAnimationFrame(flushWheel);
+    }
+    if (wheelIdle) {
+      window.clearTimeout(wheelIdle);
+    }
+    wheelIdle = window.setTimeout(flushWheelRemainder, WHEEL_IDLE_MS);
+  }
+
+  function flushWheel(): void {
+    wheelFrame = 0;
+    const step = Math.trunc(wheelRows);
+    if (step === 0) {
+      // A gesture smaller than a row keeps its remainder for the next frame.
+      return;
+    }
+    wheelRows -= step;
+    if (!stepScroll(step > 0 ? 1 : -1, Math.abs(step))) {
+      wheelRows = 0;
+    }
+  }
+
+  /** The gesture is over: what is left of it moves once, rounded to a row. */
+  function flushWheelRemainder(): void {
+    wheelIdle = 0;
+    const step = Math.round(wheelRows);
+    wheelRows = 0;
+    if (step !== 0) {
+      stepScroll(step > 0 ? 1 : -1, Math.abs(step));
+    }
+  }
+
+  /**
+   * The list owns its position, so the keys move rows instead of the browser
+   * scrolling a spacer.
+   */
+  function onKeyDown(event: KeyboardEvent): void {
+    if (event.ctrlKey || event.metaKey || event.altKey) {
+      return;
+    }
+    const page = Math.max(1, visibleRows() - 1);
+    let target: number | null = null;
+    switch (event.key) {
+      case 'ArrowDown':
+        target = scroll.target + 1;
+        break;
+      case 'ArrowUp':
+        target = scroll.target - 1;
+        break;
+      case 'PageDown':
+        target = scroll.target + page;
+        break;
+      case 'PageUp':
+        target = scroll.target - page;
+        break;
+      case 'Home':
+        target = 0;
+        break;
+      case 'End':
+        target = total;
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    void seekTo(target);
   }
 
   function rowHeightFor(row: { text: string }, cols = columns): number {
@@ -167,39 +256,31 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
     wrap && rows.length > 0
       ? rows.reduce((sum, row) => sum + rowHeightFor(row, columns), 0) / rows.length
       : rowHeight;
-  // Virtual height is capped, so the scrollbar maps (approximately when the
-  // cap is hit) to result indices instead of raw pixel offsets. This keeps the
-  // projection usable for millions of matches without hitting the browser's
-  // maximum element height.
-  $: virtualHeight = virtualHeightFor(total, averageRowHeight, MAX_SCROLL_HEIGHT);
-  $: pixelPerRow = pixelPerRowFor(total, virtualHeight, averageRowHeight);
-  $: loadedRowsHeight = rows.length * averageRowHeight;
-  // On the last page the top spacer absorbs the difference so the content ends
-  // exactly at the virtual height: with wrapped rows the average-height model
-  // would otherwise leave the tail rows past the reachable range.
-  $: lastPageLoaded = total > 0 && loadedFrom + rows.length >= total;
-  $: topSpacer = lastPageLoaded
-    ? Math.max(0, virtualHeight - loadedRowsHeight)
-    : Math.min(virtualHeight, Math.round(loadedFrom * pixelPerRow));
-  $: bottomSpacer = Math.max(0, virtualHeight - topSpacer - loadedRowsHeight);
-
-  function scrollState() {
-    return {
-      total,
-      rowHeight: averageRowHeight,
-      maxHeight: MAX_SCROLL_HEIGHT,
-      loadedFrom,
-      loadedCount: rows.length,
-    };
+  /**
+   * Rows that fit in the pane. A partly visible row does not count: the range
+   * is total - visible + 1, so the last row scrolls one row up and leaves a
+   * whole blank row below it, like the desktop scroll bar.
+   */
+  function visibleRows(): number {
+    return Math.max(1, Math.floor(viewportHeight / Math.max(1, averageRowHeight)));
   }
 
-  function indexAtScrollTop(scrollTop: number): number {
-    return mapScrollTopToIndex(scrollState(), scrollTop);
+  /** Mirrors the model into the reactive state the markup reads. */
+  function sync(): void {
+    scroll = model.state;
+    total = scroll.total;
   }
 
-  function scrollTopForIndex(index: number): number {
-    return mapIndexToScrollTop(scrollState(), index);
-  }
+  // The DOM holds the loaded window from the landed first row down, so a read
+  // that is still in flight leaves the previous rows on screen. Rows above the
+  // first one are not rendered at all: the position is the model's, not the
+  // browser's.
+  $: renderStart = Math.min(
+    Math.max(0, scroll.first - loadedFrom),
+    Math.max(0, rows.length - 1),
+  );
+  $: renderCount = Math.max(1, Math.ceil(viewportHeight / Math.max(1, rowHeight)) + 2);
+  $: rendered = rows.slice(renderStart, renderStart + renderCount);
 
   function escapeHtml(text: string): string {
     return text
@@ -347,10 +428,10 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
     if (total <= 0) {
       return;
     }
-    void loadWindow(firstWindowIndex()).then(() => scrollToEnd());
+    void seekTo(total);
   }
 
-  /** Takes keyboard focus so the single-letter shortcuts and native scrolling work. */
+  /** Takes keyboard focus so the single-letter shortcuts and the arrow keys work. */
   export function focusList(): void {
     scrollEl?.focus({ preventScroll: true });
   }
@@ -455,33 +536,169 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
     return lines;
   }
 
-  // Follow mode opens the list on its newest page and keeps it pinned there
-  // after a live search refresh.
-  function firstWindowIndex(): number {
-    return follow && total > PAGE ? total - PAGE : 0;
-  }
-
-  function scrollToEnd(): void {
-    if (!scrollEl) {
+  /**
+   * Moves the view to a row. A row the loaded window already holds is painted
+   * at once; anything else leaves the current rows on screen until the new
+   * window lands, so the list never blanks while a read is in flight.
+   */
+  async function seekTo(target: number, attempt = 0): Promise<void> {
+    const plan = model.seek(target);
+    sync();
+    if (!plan) {
       return;
     }
-    const element = scrollEl;
-    // Setting scrollTop to the content height lets the browser clamp it to the
-    // real maximum, which is what the tail row needs: the client height changes
-    // when a horizontal scrollbar appears with the newly rendered rows, and a
-    // height read before that layout pass left the last row clipped.
-    let frames = 0;
-    const settle = (): void => {
-      if (element !== scrollEl) {
+    if (!(await loadPlan(plan))) {
+      // The model no longer waits for this window: a newer seek owns the read.
+      return;
+    }
+    if (model.state.phase === 'seeking' && attempt < 2) {
+      // The answer landed but the target moved past it while it was in flight.
+      await seekTo(model.state.target, attempt + 1);
+    }
+  }
+
+  /**
+   * Whether this read answers a position nobody waits for any more: the model
+   * has issued a newer plan, or the result set was replaced under it.
+   */
+  function isStale(plan: ScrollPlan, requestSearchId: number | null): boolean {
+    return plan.seq !== model.state.seq || searchId !== requestSearchId;
+  }
+
+  /** Reads one planned window and hands it to the model; false when it is stale. */
+  async function loadPlan(plan: ScrollPlan): Promise<boolean> {
+    const { from, count } = plan.window;
+    if (fileId === null || count <= 0) {
+      model.fail(plan.seq);
+      sync();
+      return false;
+    }
+    const requestSearchId = searchId;
+    const scope = flagScope();
+    flagCache.sync(scope);
+    readsInFlight += 1;
+    loading = true;
+    try {
+      const lines =
+        searchId === null
+          ? (await api.call<{ lines: LineData[] }>('lines.getBatch', {
+              fileId,
+              lines: allMarks.slice(from, from + count),
+              ansi: 'strip',
+            })).lines
+          : (await api.call<{ lines: LineData[] }>('search.filteredLines', {
+              searchId,
+              fromIndex: from,
+              count,
+              ansi: 'strip',
+            })).lines;
+      if (isStale(plan, requestSearchId)) {
+        return false;
+      }
+      const numbers = lines.map((line) => line.num);
+      const uncached = flagCache.missing(numbers);
+      if (uncached.length) {
+        try {
+          const flagResult = await api.call<{ flags: number[] }>('flags.getBatch', {
+            fileId,
+            searchId,
+            lines: uncached,
+          });
+          flagCache.remember(scope, uncached, flagResult.flags);
+        } catch (flagError) {
+          if (!isStale(plan, requestSearchId)) {
+            notify.internal(flagError, 'filtered.flags');
+          }
+        }
+      }
+      if (isStale(plan, requestSearchId)) {
+        return false;
+      }
+      loadedFrom = from;
+      rows = lines.map((line) => ({
+        num: line.num,
+        text: line.text,
+        flags: flagCache.get(line.num),
+      }));
+      rowTextCache.setWindow(from, rows.map((row) => row.text));
+      if (rows.length === 0) {
+        model.fail(plan.seq);
+        sync();
+        return false;
+      }
+      model.settle(plan.seq, { from, count: rows.length });
+      sync();
+      return true;
+    } catch (loadError) {
+      model.fail(plan.seq);
+      sync();
+      if (!isStale(plan, requestSearchId)) {
+        notify.internal(loadError, 'filtered.lines');
+      }
+      return false;
+    } finally {
+      readsInFlight -= 1;
+      if (readsInFlight === 0) {
+        loading = false;
+      }
+    }
+  }
+
+  /** Whether this reload still owns the view; a newer one has replaced it. */
+  function loadIsCurrent(load: { seq: number; searchId: number | null }): boolean {
+    return load.seq === countSeq && searchId === load.searchId;
+  }
+
+  /**
+   * Publishes a new result size and reopens the view. The rows already on
+   * screen stay until the window that matches the new size lands.
+   */
+  async function reopen(
+    nextTotal: number,
+    input: Omit<ReloadPlanInput, 'nextTotal'>,
+    load: { seq: number; searchId: number | null },
+  ): Promise<void> {
+    model.setTotal(nextTotal);
+    model.setVisible(visibleRows());
+    // The result set moved under the window, so its rows cannot answer it.
+    model.invalidate();
+    sync();
+    if (nextTotal <= 0) {
+      rows = [];
+      loadedFrom = 0;
+      return;
+    }
+    const plan = planReload({ ...input, nextTotal });
+    let target = plan.target;
+    let revealIndex: number | null = null;
+    if (plan.revealLine !== null) {
+      // Desktop parity: a replaced search keeps the position of the result the
+      // user was on.
+      const index = await projectionIndexForLine(plan.revealLine);
+      if (!loadIsCurrent(load)) {
+        // A newer reload owns the view: seeking here would undo its position.
         return;
       }
-      element.scrollTop = element.scrollHeight;
-      // A couple of frames to catch the scrollbar/native layout of the rows.
-      if (frames++ < 3) {
-        window.requestAnimationFrame(settle);
+      if (index !== null) {
+        revealIndex = index;
+        target = index;
       }
-    };
-    settle();
+    }
+    await seekTo(target);
+    if (!loadIsCurrent(load)) {
+      return;
+    }
+    // The model clamps where the view may sit, which is not the row to reveal:
+    // the anchor can be the last row of the result set, below the last position.
+    const revealed =
+      revealIndex !== null && windowContains(loadedFrom, rows.length, revealIndex)
+        ? rows[revealIndex - loadedFrom]
+        : rows[model.state.target - loadedFrom];
+    if (plan.revealLine !== null && revealed) {
+      selectedLine = revealed.num;
+    } else if (selectedLine < 0 && rows.length > 0) {
+      selectedLine = rows[0].num;
+    }
   }
 
   /**
@@ -498,11 +715,12 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
     // set at that source line instead of jumping back to the top.
     const previousLine = repositionLine >= 0 ? repositionLine : null;
     if (fileId === null) {
-      total = 0;
       rows = [];
       loadedFrom = 0;
       selectedLine = -1;
       clearRowSelection();
+      model.setTotal(0);
+      sync();
       loading = false;
       return;
     }
@@ -513,7 +731,7 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
     // stay, the way the desktop `AbstractLogView::updateData()` keeps its top
     // line. Only a replaced result set drops them.
     const keepLoadedWindow = keepsWindow(keepWindow, rows.length);
-    const previousLoadedFrom = loadedFrom;
+    const previousFirst = scroll.first;
     const previousRowsLength = rows.length;
     if (!keepLoadedWindow) {
       loadedFrom = 0;
@@ -525,9 +743,6 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
       // an empty selection.
       rowTextCache.clear();
       allMarks = [];
-      if (scrollEl) {
-        scrollEl.scrollTop = 0;
-      }
     }
 
     try {
@@ -538,32 +753,31 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
             return;
           }
           allMarks = result.marks;
-          total = allMarks.length;
-          if (total > 0) {
-            // The marks-only projection never reopens at a source line: the mark
-            // list is the whole result set, so the window only has to stay put.
-            const plan = planReload({
+          // The marks-only projection never reopens at a source line: the mark
+          // list is the whole result set, so the view only has to stay put.
+          await reopen(
+            allMarks.length,
+            {
               keepWindow,
               follow,
               previousLine: null,
-              nextTotal: total,
-              loadedFrom: previousLoadedFrom,
+              previousFirst,
               rowsLength: previousRowsLength,
-              page: PAGE,
-            });
-            await loadWindow(plan.targetFrom);
-            if (seq !== countSeq) {
-              return;
-            }
-            if (follow) {
-              scrollToEnd();
-            }
-            if (selectedLine < 0 && rows.length > 0) {
-              selectedLine = rows[0].num;
-            }
-          }
+            },
+            { seq, searchId: requestSearchId },
+          );
         } else {
-          total = 0;
+          await reopen(
+            0,
+            {
+              keepWindow: false,
+              follow: false,
+              previousLine: null,
+              previousFirst: 0,
+              rowsLength: 0,
+            },
+            { seq, searchId: requestSearchId },
+          );
         }
         return;
       }
@@ -578,59 +792,32 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
         displayLimit !== null && displayLimit > 0
           ? Math.min(result.lineCount, displayLimit)
           : result.lineCount;
-      if (nextTotal > 0) {
-        const plan = planReload({
+      await reopen(
+        nextTotal,
+        {
           keepWindow,
           follow,
           previousLine,
-          nextTotal,
-          loadedFrom: previousLoadedFrom,
+          previousFirst,
           rowsLength: previousRowsLength,
-          page: PAGE,
-        });
-        let targetFrom = plan.targetFrom;
-        let revealIndex: number | null = null;
-        if (plan.revealLine !== null) {
-          // Desktop parity: a replaced search keeps the position of the result
-          // the user was on.
-          revealIndex = await projectionIndexForLine(plan.revealLine);
-          if (seq !== countSeq || searchId !== requestSearchId) {
-            return;
-          }
-          if (revealIndex !== null) {
-            targetFrom = centeredWindowStart(revealIndex, nextTotal, PAGE);
-          }
-        }
-        // Publish the new total together with the window that matches it: a
-        // larger spacer painted before its rows shows a blank gap for a frame.
-        await loadWindow(targetFrom, nextTotal);
-        if (seq !== countSeq) {
-          return;
-        }
-        total = nextTotal;
-        if (follow) {
-          scrollToEnd();
-        }
-        if (revealIndex !== null) {
-          revealRow(revealIndex);
-        }
-        if (selectedLine < 0 && rows.length > 0) {
-          selectedLine = rows[0].num;
-        }
-      } else {
-        total = 0;
-        rows = [];
-        loadedFrom = 0;
+        },
+        { seq, searchId: requestSearchId },
+      );
+      if (seq !== countSeq || searchId !== requestSearchId) {
+        return;
       }
     } catch (loadError) {
       if (seq !== countSeq || searchId !== requestSearchId) {
         return;
       }
       notify.internal(loadError, 'filtered.count');
-      total = 0;
       rows = [];
+      loadedFrom = 0;
+      model.setTotal(0);
+      sync();
     } finally {
-      if (seq === countSeq) {
+      // A window read this reload started may still be in flight.
+      if (seq === countSeq && readsInFlight === 0) {
         loading = false;
       }
     }
@@ -639,140 +826,6 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
   /** The state a line's flags were read from; another one drops the cache. */
   function flagScope(): string {
     return `${fileId}:${searchId}:${projectionRevision}`;
-  }
-
-  async function loadWindow(fromIndex: number, totalOverride?: number): Promise<void> {
-    const windowTotal = totalOverride ?? total;
-    if (fileId === null || windowTotal <= 0) {
-      return;
-    }
-    if (searchId === null) {
-      await loadMarkWindow(fromIndex);
-      return;
-    }
-    const seq = ++loadSeq;
-    const requestSearchId = searchId;
-    const scope = flagScope();
-    flagCache.sync(scope);
-    const from = Math.min(Math.max(0, fromIndex), Math.max(0, windowTotal - 1));
-    const count = Math.min(PAGE, windowTotal - from);
-    if (count <= 0) {
-      rows = [];
-      loadedFrom = from;
-      return;
-    }
-
-    loading = true;
-    try {
-      const result = await api.call<{ lines: LineData[] }>('search.filteredLines', {
-        searchId,
-        fromIndex: from,
-        count,
-        ansi: 'strip',
-      });
-      if (seq !== loadSeq || searchId !== requestSearchId) {
-        return;
-      }
-      const numbers = result.lines.map((line) => line.num);
-      const uncached = flagCache.missing(numbers);
-      if (uncached.length) {
-        try {
-          const flagResult = await api.call<{ flags: number[] }>('flags.getBatch', {
-            fileId,
-            searchId,
-            lines: uncached,
-          });
-          flagCache.remember(scope, uncached, flagResult.flags);
-        } catch (flagError) {
-          if (seq === loadSeq && searchId === requestSearchId) {
-            notify.internal(flagError, 'filtered.flags');
-          }
-        }
-      }
-      if (seq !== loadSeq || searchId !== requestSearchId) {
-        return;
-      }
-      loadedFrom = from;
-      rows = result.lines.map((line) => ({
-        num: line.num,
-        text: line.text,
-        flags: flagCache.get(line.num),
-      }));
-      rowTextCache.setWindow(
-        from,
-        rows.map((row) => row.text),
-      );
-    } catch (loadError) {
-      if (seq === loadSeq && searchId === requestSearchId) {
-        notify.internal(loadError, 'filtered.lines');
-      }
-    } finally {
-      if (seq === loadSeq) {
-        loading = false;
-      }
-    }
-  }
-
-  async function loadMarkWindow(fromIndex: number): Promise<void> {
-    if (fileId === null || total <= 0) {
-      return;
-    }
-    const seq = ++loadSeq;
-    const scope = flagScope();
-    flagCache.sync(scope);
-    const from = Math.min(Math.max(0, fromIndex), Math.max(0, total - 1));
-    const count = Math.min(PAGE, total - from);
-    if (count <= 0) {
-      rows = [];
-      loadedFrom = from;
-      return;
-    }
-
-    loading = true;
-    try {
-      const marks = allMarks.slice(from, from + count);
-      const result = await api.call<{ lines: LineData[] }>('lines.getBatch', {
-        fileId,
-        lines: marks,
-        ansi: 'strip',
-      });
-      const uncached = flagCache.missing(marks);
-      if (uncached.length) {
-        try {
-          const flagResult = await api.call<{ flags: number[] }>('flags.getBatch', {
-            fileId,
-            searchId: null,
-            lines: uncached,
-          });
-          flagCache.remember(scope, uncached, flagResult.flags);
-        } catch (flagError) {
-          if (seq === loadSeq) {
-            notify.internal(flagError, 'filtered.flags');
-          }
-        }
-      }
-      if (seq !== loadSeq) {
-        return;
-      }
-      loadedFrom = from;
-      rows = result.lines.map((line) => ({
-        num: line.num,
-        text: line.text,
-        flags: flagCache.get(line.num),
-      }));
-      rowTextCache.setWindow(
-        from,
-        rows.map((row) => row.text),
-      );
-    } catch (loadError) {
-      if (seq === loadSeq) {
-        notify.internal(loadError, 'filtered.markLines');
-      }
-    } finally {
-      if (seq === loadSeq) {
-        loading = false;
-      }
-    }
   }
 
   /**
@@ -795,26 +848,22 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
   // Makes the row at an absolute projection index current and scrolls it in.
   // A load that replaced the window in between gets one retry.
   function revealRow(index: number): void {
-    const loaded = rows[index - loadedFrom];
-    if (!loaded) {
-      void loadWindow(centeredWindowStart(index, total, PAGE)).then(() => {
-        const retried = rows[index - loadedFrom];
+    if (!windowContains(loadedFrom, rows.length, index)) {
+      void seekTo(index).then(() => {
+        const landed = model.state.target;
+        const retried = rows[landed - loadedFrom];
         if (retried) {
-          selectRow(retried.num, index);
+          selectRow(retried.num, landed);
         }
       });
       return;
     }
-    selectRow(loaded.num, index);
+    selectRow(rows[index - loadedFrom].num, index);
   }
 
   function selectRow(line: number, index: number): void {
     selectedLine = line;
-    void tick().then(() => {
-      if (scrollEl) {
-        scrollEl.scrollTop = scrollTopForIndex(index);
-      }
-    });
+    void seekTo(index);
   }
 
   /**
@@ -829,53 +878,8 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
     if (index === null) {
       return;
     }
-    if (!windowContains(loadedFrom, rows.length, index)) {
-      await loadWindow(centeredWindowStart(index, total, PAGE));
-    }
+    await seekTo(index);
     revealRow(index);
-  }
-
-  function onScroll(): void {
-    if (!scrollEl || total <= 0) {
-      return;
-    }
-    // Dragging the thumb all the way down must land on the newest page, not on
-    // an arbitrary window whose rows happen to contain the bottom pixel. A
-    // transient spacer state during a window swap can make the container look
-    // bottomed out, so the mapped index has to be in the last page as well.
-    const lastFrom = total - PAGE;
-    if (
-      total > PAGE &&
-      loadedFrom !== lastFrom &&
-      indexAtScrollTop(scrollEl.scrollTop) >= lastFrom &&
-      scrollEl.scrollTop + scrollEl.clientHeight >= scrollEl.scrollHeight - 2
-    ) {
-      if (scrollTimer) {
-        window.clearTimeout(scrollTimer);
-        scrollTimer = 0;
-      }
-      void loadWindow(lastFrom).then(() => scrollToEnd());
-      return;
-    }
-    if (scrollTimer) {
-      window.clearTimeout(scrollTimer);
-    }
-    scrollTimer = window.setTimeout(() => {
-      const from = indexAtScrollTop(scrollEl.scrollTop);
-      const visible = Math.ceil(viewportHeight / Math.max(1, averageRowHeight)) + 12;
-      if (from < loadedFrom - 4 || from + visible > loadedFrom + rows.length + 4) {
-        const targetFrom = Math.max(
-          0,
-          Math.min(from - 8, Math.max(0, total - PAGE)),
-        );
-        void loadWindow(targetFrom).then(() => {
-          if (scrollEl) {
-            scrollEl.scrollTop =
-              topSpacer + Math.max(0, from - targetFrom) * averageRowHeight;
-          }
-        });
-      }
-    }, 30);
   }
 
   $: selectionFrom = selectionRange
@@ -936,41 +940,28 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
     return Number.isInteger(index) && index >= 0 && index < rows.length ? index : null;
   }
 
+  /** Row at the top or the bottom of what the pane shows right now. */
   function edgeIndex(direction: -1 | 1): number | null {
-    if (!scrollEl || rows.length === 0) {
+    if (rows.length === 0 || total <= 0) {
       return null;
     }
-    const firstVisible = indexAtScrollTop(scrollEl.scrollTop);
-    const lastVisible = indexAtScrollTop(scrollEl.scrollTop + scrollEl.clientHeight);
-    return direction > 0 ? lastVisible : firstVisible;
+    // The painted position, not the one being read: a row the user cannot see
+    // yet is not an edge they can extend a selection to.
+    const first = scroll.first;
+    const last = Math.min(total - 1, first + visibleRows() - 1);
+    return direction > 0 ? last : first;
   }
 
+  /** Moves the view by rows; false when the range does not let it move. */
   function stepScroll(direction: -1 | 1, step: number): boolean {
-    if (!scrollEl || total <= 0) {
+    if (total <= 0) {
       return false;
     }
-    const current = indexAtScrollTop(scrollEl.scrollTop);
-    const target = Math.min(Math.max(0, current + direction * step), total - 1);
-    if (target === current) {
-      return false;
-    }
-    if (target >= loadedFrom && target < loadedFrom + rows.length) {
-      scrollEl.scrollTop = scrollTopForIndex(target);
-      return true;
-    }
-    // Move the thumb first so an immediate edge query sees the new index; the
-    // window follows once the rows arrive.
-    scrollEl.scrollTop = scrollTopForIndex(target);
-    const targetFrom = Math.max(
-      0,
-      Math.min(target - 8, Math.max(0, total - PAGE)),
-    );
-    void loadWindow(targetFrom).then(() => {
-      if (scrollEl) {
-        scrollEl.scrollTop = topSpacer + Math.max(0, target - targetFrom) * averageRowHeight;
-      }
-    });
-    return true;
+    const before = model.state.target;
+    // The model clamps the position, so it is the one that knows whether the
+    // view can still move.
+    void seekTo(before + direction * step);
+    return model.state.target !== before;
   }
 
   function createSelection(): RowSelectionController | null {
@@ -1310,21 +1301,12 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
       if (!scrollEl) {
         return;
       }
-      const previousHeight = lastScrollClientHeight;
-      lastScrollClientHeight = scrollEl.clientHeight;
       viewportHeight = scrollEl.clientHeight;
       updateColumns();
-      // A horizontal scrollbar that appears with newly loaded rows shrinks the
-      // client height after the scroll was anchored; when the end was in view
-      // before the shrink, keep the tail row in view.
-      if (
-        previousHeight > 0 &&
-        scrollEl.clientHeight < previousHeight &&
-        lastPageLoaded &&
-        scrollEl.scrollTop + previousHeight >= scrollEl.scrollHeight - 2
-      ) {
-        scrollToEnd();
-      }
+      // A taller or shorter pane changes how many rows the window has to cover.
+      model.setVisible(visibleRows());
+      sync();
+      void seekTo(scroll.target);
     });
     if (scrollEl) {
       resizeObserver.observe(scrollEl);
@@ -1332,6 +1314,8 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
       scrollEl.addEventListener('dragstart', preventTextDrag);
       viewportHeight = scrollEl.clientHeight;
       updateColumns();
+      model.setVisible(visibleRows());
+      sync();
     }
 
     // xterm re-measures when the device pixel ratio changes, and the row
@@ -1358,7 +1342,21 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
 
     selection = createSelection();
     selection?.attach();
+    const handle = {
+      get state() {
+        return model.state;
+      },
+      get loadedRows() {
+        return rows.length;
+      },
+      seek: (index: number) => seekTo(index),
+    };
+    (window as any).__kloggFiltered = handle;
     return () => {
+      // A closed pane must not leave its state behind for a test to read.
+      if ((window as any).__kloggFiltered === handle) {
+        delete (window as any).__kloggFiltered;
+      }
       resizeObserver?.disconnect();
       resizeObserver = null;
       selection?.detach();
@@ -1366,8 +1364,11 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
       scrollEl?.removeEventListener('wheel', onWheel);
       scrollEl?.removeEventListener('dragstart', preventTextDrag);
       dprQuery?.removeEventListener('change', onDprChange);
-      if (scrollTimer) {
-        window.clearTimeout(scrollTimer);
+      if (wheelFrame) {
+        window.cancelAnimationFrame(wheelFrame);
+      }
+      if (wheelIdle) {
+        window.clearTimeout(wheelIdle);
       }
     };
   });
@@ -1383,56 +1384,72 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
 </script>
 
 <div class="filtered-view">
-  <!-- The bottom padding gives the range one extra row, like the desktop scroll
-       range (totalLines - visibleLines + 1): the last row can be scrolled up. -->
-  <div
-    class="filtered-scroll"
-    bind:this={scrollEl}
-    tabindex="-1"
-    style={`font-size:${fontSize}px; font-family:${fontFamily}; font-weight:${boldFont ? 700 : 400}; padding-bottom:${rowHeight}px`}
-    on:scroll={onScroll}
-  >
-    {#if loading && rows.length === 0}
-      <div class="filtered-empty">{$t('common.loading')}</div>
-    {:else if total === 0}
-      <div class="filtered-empty">
-        {searchId === null
-          ? visibility.includes('marks')
-            ? $t('filter.noMarks')
-            : $t('filter.noSearch')
-          : $t('filter.noMatches')}
-      </div>
-    {:else}
-      <div style={`height:${topSpacer}px`}></div>
-      {#each rows as row, index (row.num)}
-        <div
-          class="filtered-row"
-          role="row"
-          tabindex="-1"
-          data-line={row.num}
-          data-index={index}
-          class:wrapped={wrap}
-          class:marked={(row.flags & LineFlagMark) !== 0}
-          class:selected={rowIsSelected(index)}
-          class:current={selectedLine === row.num}
-          style={wrap
-            ? `height:${rowHeightFor(row)}px;line-height:${rowHeight}px`
-            : `height:${rowHeight}px;line-height:${rowHeight}px`}
-          on:contextmenu={(event) => openContextMenu(event, index, row)}
-          title={$t('filter.lineTitle', { line: row.num + 1 })}
-        >
-          <span class="filtered-flags">
-            {#if row.flags & LineFlagMark}<span class="flag mark">●</span>{/if}
-            {#if row.flags & LineFlagMatch}<span class="flag match">●</span>{/if}
-            {#if row.flags & LineFlagEvent}<span class="flag event">▮</span>{/if}
-          </span>
-          {#if showLineNumbers}
-            <span class="filtered-num">{row.num + 1}</span>
-          {/if}
-          <span class="filtered-text">{@html highlight(row.text, highlightWord, quickWords, quickDefs)}</span>
+  <div class="filtered-body">
+    <div
+      class="filtered-scroll"
+      bind:this={scrollEl}
+      role="listbox"
+      aria-label={$t('filter.results')}
+      tabindex="-1"
+      style={`font-size:${fontSize}px; font-family:${fontFamily}; font-weight:${boldFont ? 700 : 400}`}
+      on:keydown={onKeyDown}
+    >
+      {#if loading && rows.length === 0}
+        <div class="filtered-empty">{$t('common.loading')}</div>
+      {:else if total === 0}
+        <div class="filtered-empty">
+          {searchId === null
+            ? visibility.includes('marks')
+              ? $t('filter.noMarks')
+              : $t('filter.noSearch')
+            : $t('filter.noMatches')}
         </div>
-      {/each}
-      <div style={`height:${bottomSpacer}px`}></div>
-    {/if}
+      {:else}
+        {#each rendered as row, offset (row.num)}
+          <div
+            class="filtered-row"
+            role="option"
+            aria-selected={rowIsSelected(renderStart + offset)}
+            aria-setsize={total}
+            aria-posinset={loadedFrom + renderStart + offset + 1}
+            tabindex="-1"
+            data-line={row.num}
+            data-index={renderStart + offset}
+            class:wrapped={wrap}
+            class:marked={(row.flags & LineFlagMark) !== 0}
+            class:selected={rowIsSelected(renderStart + offset)}
+            class:current={selectedLine === row.num}
+            style={wrap
+              ? `height:${rowHeightFor(row)}px;line-height:${rowHeight}px`
+              : `height:${rowHeight}px;line-height:${rowHeight}px`}
+            on:contextmenu={(event) => openContextMenu(event, renderStart + offset, row)}
+            title={$t('filter.lineTitle', { line: row.num + 1 })}
+          >
+            <span class="filtered-flags">
+              {#if row.flags & LineFlagMark}<span class="flag mark">●</span>{/if}
+              {#if row.flags & LineFlagMatch}<span class="flag match">●</span>{/if}
+              {#if row.flags & LineFlagEvent}<span class="flag event">▮</span>{/if}
+            </span>
+            {#if showLineNumbers}
+              <span class="filtered-num">{row.num + 1}</span>
+            {/if}
+            <span class="filtered-text">{@html highlight(row.text, highlightWord, quickWords, quickDefs)}</span>
+          </div>
+        {/each}
+      {/if}
+    </div>
+    <Minimap
+      {api}
+      {fileId}
+      searchId={searchId}
+      total={total}
+      first={scroll.target}
+      visible={visibleRows()}
+      frameRevision={projectionRevision}
+      {palette}
+      space="projection"
+      projectionLines={searchId === null ? allMarks : null}
+      on:seek={(event) => seekTo(event.detail)}
+    />
   </div>
 </div>

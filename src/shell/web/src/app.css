@@ -703,7 +703,7 @@ select optgroup {
   background: var(--bg);
 }
 
-.overview {
+.minimap {
   flex: 0 0 18px;
   width: 18px;
   height: 100%;
@@ -711,6 +711,11 @@ select optgroup {
   background: var(--gutter-bg);
   cursor: ns-resize;
   image-rendering: pixelated;
+}
+
+.minimap:focus-visible {
+  outline: 1px solid var(--blue);
+  outline-offset: -1px;
 }
 
 .gutter {
@@ -1464,10 +1469,20 @@ button.search-chip-label {
   margin-left: auto;
 }
 
+.filtered-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
 .filtered-scroll {
   flex: 1;
   min-height: 0;
-  overflow: auto;
+  min-width: 0;
+  /* The list owns its vertical position; a native scrollbar would be the
+     authority on it. */
+  overflow-x: auto;
+  overflow-y: hidden;
   background: var(--bg);
   font: 12px/20px 'Cascadia Mono', Consolas, monospace;
 }

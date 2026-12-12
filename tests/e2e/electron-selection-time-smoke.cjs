@@ -386,10 +386,11 @@ async function filteredRowPoint(page, index) {
   await page.mouse.down();
   await page.mouse.move(filteredBox.x + 90, filteredBox.y + filteredBox.height - 4, { steps: 8 });
   await page.waitForTimeout(2000);
-  const filteredScrollTop = await filteredScroll.evaluate((element) => element.scrollTop);
+  const filteredTarget = () => page.evaluate(() => window.__kloggFiltered?.state?.target ?? 0);
+  const filteredScrollTop = await filteredTarget();
   const filteredBadge = await readBadge(page);
   console.log(
-    `filtered-autoscroll scrollTop=${Math.round(filteredScrollTop)} badge=${JSON.stringify(filteredBadge.text)}`,
+    `filtered-autoscroll target=${Math.round(filteredScrollTop)} badge=${JSON.stringify(filteredBadge.text)}`,
   );
   assert.ok(filteredScrollTop > 0, 'the filtered list must scroll while dragging at its edge');
   assert.ok(
@@ -398,10 +399,10 @@ async function filteredRowPoint(page, index) {
   );
   await page.mouse.up();
   await page.waitForTimeout(700);
-  const filteredSettled = await filteredScroll.evaluate((element) => element.scrollTop);
+  const filteredSettled = await filteredTarget();
   await page.waitForTimeout(800);
   assert.equal(
-    await filteredScroll.evaluate((element) => element.scrollTop),
+    await filteredTarget(),
     filteredSettled,
     'releasing the pointer must stop the filtered scrolling',
   );

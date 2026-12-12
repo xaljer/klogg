@@ -11,31 +11,17 @@ test('the window is kept only when the caller asks and rows are loaded', () => {
   assert.equal(keepsWindow(false, PAGE), false);
 });
 
-test('a reload that keeps the window keeps the scroll position', () => {
+test('a reload that keeps the window keeps the first row', () => {
   const plan = planReload({
     keepWindow: true,
     follow: false,
     previousLine: 42,
-    nextTotal: 500,
-    loadedFrom: 200,
+    previousFirst: 240,
     rowsLength: PAGE,
-    page: PAGE,
+    nextTotal: 500,
   });
   assert.equal(plan.revealLine, null);
-  assert.equal(plan.targetFrom, 200);
-});
-
-test('keeping the window clamps it when the projection shrank', () => {
-  const plan = planReload({
-    keepWindow: true,
-    follow: false,
-    previousLine: null,
-    nextTotal: 250,
-    loadedFrom: 400,
-    rowsLength: PAGE,
-    page: PAGE,
-  });
-  assert.equal(plan.targetFrom, 50);
+  assert.equal(plan.target, 240);
 });
 
 test('a replaced result set reopens at the line the user was on', () => {
@@ -43,13 +29,12 @@ test('a replaced result set reopens at the line the user was on', () => {
     keepWindow: false,
     follow: false,
     previousLine: 42,
-    nextTotal: 500,
-    loadedFrom: 200,
+    previousFirst: 240,
     rowsLength: PAGE,
-    page: PAGE,
+    nextTotal: 500,
   });
   assert.equal(plan.revealLine, 42);
-  assert.equal(plan.targetFrom, 0);
+  assert.equal(plan.target, 0);
 });
 
 test('a replaced result set without a previous line opens at the top', () => {
@@ -57,13 +42,12 @@ test('a replaced result set without a previous line opens at the top', () => {
     keepWindow: false,
     follow: false,
     previousLine: null,
-    nextTotal: 500,
-    loadedFrom: 200,
+    previousFirst: 240,
     rowsLength: PAGE,
-    page: PAGE,
+    nextTotal: 500,
   });
   assert.equal(plan.revealLine, null);
-  assert.equal(plan.targetFrom, 0);
+  assert.equal(plan.target, 0);
 });
 
 test('an empty window cannot be kept even when the caller asks', () => {
@@ -71,27 +55,25 @@ test('an empty window cannot be kept even when the caller asks', () => {
     keepWindow: true,
     follow: false,
     previousLine: 42,
-    nextTotal: 500,
-    loadedFrom: 0,
+    previousFirst: 0,
     rowsLength: 0,
-    page: PAGE,
+    nextTotal: 500,
   });
   assert.equal(plan.revealLine, 42);
-  assert.equal(plan.targetFrom, 0);
+  assert.equal(plan.target, 0);
 });
 
-test('follow mode keeps the newest page and never reveals', () => {
+test('follow mode reopens at the end and never reveals', () => {
   for (const keepWindow of [true, false]) {
     const plan = planReload({
       keepWindow,
       follow: true,
       previousLine: 42,
-      nextTotal: 500,
-      loadedFrom: 200,
+      previousFirst: 240,
       rowsLength: PAGE,
-      page: PAGE,
+      nextTotal: 500,
     });
     assert.equal(plan.revealLine, null);
-    assert.equal(plan.targetFrom, 300);
+    assert.equal(plan.target, 500);
   }
 });

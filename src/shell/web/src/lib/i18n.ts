@@ -148,12 +148,14 @@ const zh: Record<string, string> = {
   'filter.noSearch': '运行搜索后，匹配、标记和事件会显示在这里。',
   'filter.noMatches': '没有匹配。',
   'filter.lineTitle': '第 {line} 行',
+  'filter.results': '搜索结果',
 
   'logView.aria': '日志视图',
   'logView.loading': '加载中…',
   'logView.column': '列',
 
-  'overview.seek': '概览：点击或拖动跳转',
+  'minimap.seek': '概览：点击或拖动跳转，方向键微调',
+  'minimap.label': '滚动概览',
 
   'fileBrowser.openLog': '打开日志',
   'fileBrowser.sources': '日志来源',
@@ -550,12 +552,14 @@ const en: Record<string, string> = {
   'filter.noSearch': 'Matches, marks and events will appear here after a search.',
   'filter.noMatches': 'No matches.',
   'filter.lineTitle': 'Line {line}',
+  'filter.results': 'Search results',
 
   'logView.aria': 'Log view',
   'logView.loading': 'Loading…',
   'logView.column': 'Col',
 
-  'overview.seek': 'Overview: click or drag to seek',
+  'minimap.seek': 'Overview: click or drag to seek, arrow keys to nudge',
+  'minimap.label': 'Scroll overview',
 
   'fileBrowser.openLog': 'Open log',
   'fileBrowser.serverFiles': 'Server files',

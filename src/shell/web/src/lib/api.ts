@@ -215,6 +215,19 @@ export class ApiClient {
     });
   }
 
+  /** Source lines of a contiguous range of result rows, without their text. */
+  getFilteredLineNumbers(
+    searchId: number,
+    fromIndex: number,
+    count: number,
+  ): Promise<{ lines: number[] }> {
+    return this.call<{ lines: number[] }>('search.filteredLineNumbers', {
+      searchId,
+      fromIndex,
+      count,
+    });
+  }
+
   /**
    * Index in the search's filtered projection of the last row at or before a
    * source line; null when the projection does not cover that line.

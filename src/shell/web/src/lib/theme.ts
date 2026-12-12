@@ -19,7 +19,7 @@ export interface ThemeDefinition {
   id: ThemeName;
   labelKey: string;
   dark: boolean;
-  /** Colours consumed by the server renderer and the overview canvas. */
+  /** Colours consumed by the server renderer and the minimap canvas. */
   palette: Palette;
   xterm: Record<string, string>;
   /** CSS custom properties; the only source of colour for app.css. */

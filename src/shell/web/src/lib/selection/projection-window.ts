@@ -1,17 +1,6 @@
-// Window math for the filtered projection. The list renders one page around a
-// requested row and maps indices to scroll offsets, so these small pure helpers
-// are unit tested instead of being re-derived inside the component.
-
-/** First window index that shows `index` roughly centered in a page. */
-export function centeredWindowStart(index: number, total: number, page: number): number {
-  if (total <= 0) {
-    return 0;
-  }
-  const pageSize = Math.max(1, page);
-  const lastStart = Math.max(0, total - pageSize);
-  const wanted = index - Math.floor(pageSize / 2);
-  return Math.max(0, Math.min(wanted, lastStart));
-}
+// Row lookup helpers for the filtered projection, unit tested instead of being
+// re-derived inside the component. Which rows a read has to cover is the
+// scroll model's job.
 
 export function windowContains(from: number, count: number, index: number): boolean {
   return index >= from && index < from + count;

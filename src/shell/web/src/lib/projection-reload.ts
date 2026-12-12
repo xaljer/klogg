@@ -13,17 +13,17 @@ export interface ReloadPlanInput {
   follow: boolean;
   /** Source line the user was on, or null when there is none. */
   previousLine: number | null;
-  nextTotal: number;
-  loadedFrom: number;
+  /** First visible row before the reload. */
+  previousFirst: number;
   rowsLength: number;
-  page: number;
+  nextTotal: number;
 }
 
 export interface ReloadPlan {
   /** Source line to reveal after the load, or null for none. */
   revealLine: number | null;
-  /** Index the window is loaded from. */
-  targetFrom: number;
+  /** Row the view reopens at; the scroll model clamps it and plans the window. */
+  target: number;
 }
 
 /**
@@ -36,19 +36,14 @@ export function keepsWindow(keepWindow: boolean, rowsLength: number): boolean {
 }
 
 export function planReload(input: ReloadPlanInput): ReloadPlan {
-  const { keepWindow, follow, previousLine, nextTotal, loadedFrom, rowsLength, page } = input;
+  const { keepWindow, follow, previousLine, previousFirst, rowsLength, nextTotal } = input;
 
   if (keepsWindow(keepWindow, rowsLength)) {
-    return {
-      revealLine: null,
-      targetFrom: follow
-        ? Math.max(0, nextTotal - page)
-        : Math.min(loadedFrom, Math.max(0, nextTotal - rowsLength)),
-    };
+    return { revealLine: null, target: follow ? nextTotal : previousFirst };
   }
 
   return {
     revealLine: follow ? null : previousLine,
-    targetFrom: follow ? Math.max(0, nextTotal - page) : 0,
+    target: follow ? nextTotal : 0,
   };
 }

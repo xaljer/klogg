@@ -59,7 +59,7 @@
   import { writeRichText } from '../lib/clipboard';
   import type { RecorderCommand, ShortcutMap } from '../lib/settings';
   import { DEFAULT_LINE_HEIGHT } from '../lib/typography';
-  import { maxFirstLineFor } from '../lib/scroll-range';
+  import { clampFirst, maxFirst } from '../lib/scroll-model';
   import type { ThemeDefinition } from '../lib/theme';
   import {
     computeSelectionTimeDelta,
@@ -70,7 +70,7 @@
   import ContextMenu from './ContextMenu.svelte';
   import FilteredView from './FilteredView.svelte';
   import LogViewport from './LogViewport.svelte';
-  import Overview from './Overview.svelte';
+  import Minimap from './Minimap.svelte';
   import SearchBar from './SearchBar.svelte';
   import SelectionTimeBadge from './SelectionTimeBadge.svelte';
   import Toolbar from './Toolbar.svelte';
@@ -224,8 +224,8 @@
 
   let marks = new Set<number>();
   let quickWords: string[][] = Array.from({ length: 10 }, () => []);
-  // Bumped when the main frame or the overview density changes (marks, flags,
-  // colours): the viewport re-fetches its frame and the overview redraws.
+  // Bumped when the main frame or the minimap density changes (marks, flags,
+  // colours): the viewport re-fetches its frame and the minimap redraws.
   let frameRevision = 0;
   let selectionText = '';
   let selectionRange = '';
@@ -291,7 +291,7 @@
   }
   // The desktop scroll bar range is totalLines - visibleLines + 1: the last line
   // can be scrolled one row up, leaving a blank row at the bottom.
-  $: maxFirstLine = maxFirstLineFor(totalLines, rows);
+  $: maxFirstLine = maxFirst(totalLines, rows);
   $: if (firstLine > maxFirstLine) {
     firstLine = maxFirstLine;
   }
@@ -307,15 +307,25 @@
   function scrollToBottom() {
     // A growth handler has just updated the totals, which the derived range
     // above has not seen yet, so the range is computed from them directly.
-    firstLine = maxFirstLineFor(totalLines, rows);
+    firstLine = maxFirst(totalLines, rows);
     currentLine = totalLines > 0 ? totalLines - 1 : null;
   }
 
   function jumpToLine(line: number) {
-    const target = clamp(line - Math.floor(rows * 0.35), 0, Math.max(0, totalLines - 1));
+    const target = clampFirst(line - Math.floor(rows * 0.35), totalLines, rows);
     follow = false;
     currentLine = line;
     firstLine = target;
+  }
+
+  /**
+   * The minimap replaces the scroll bar, so a drag parks the view under the
+   * pointer and keeps the cursor on the row that was pointed at.
+   */
+  function seekFromMinimap(row: number): void {
+    follow = false;
+    currentLine = clamp(row, 0, Math.max(0, totalLines - 1));
+    firstLine = clampFirst(row - Math.floor(rows / 2), totalLines, rows);
   }
 
   function visibilityFlags() {
@@ -779,7 +789,7 @@
       follow = !!state.follow;
     }
     if (has('firstLine')) {
-      firstLine = clamp(Number(state.firstLine) || 0, 0, Math.max(0, totalLines - 1));
+      firstLine = clampFirst(Number(state.firstLine) || 0, totalLines, rows);
     }
     if (has('currentLine') && state.currentLine !== null) {
       const line = Number(state.currentLine);
@@ -1119,7 +1129,7 @@
    * The desktop views take focus when they are clicked, which is what stops the
    * search box from swallowing the single-letter shortcuts after the search it
    * was used for. A click on an editable control keeps its focus. The listener
-   * is global so that clicks on the splitter and the overview count as well;
+   * is global so that clicks on the splitter and the minimap count as well;
    * hidden panes ignore it.
    */
   function releaseSearchFocus(event: PointerEvent): void {
@@ -2518,7 +2528,7 @@
     if (target < firstLine) {
       firstLine = target;
     } else if (target > firstLine + visibleRows - 1) {
-      firstLine = clamp(target - visibleRows + 1, 0, maxFirstLine);
+      firstLine = clampFirst(target - visibleRows + 1, totalLines, rows);
     }
     viewportRef?.selectLine?.(target);
   }
@@ -2710,7 +2720,7 @@
             on:currentLineChange={(event) => (currentLine = event.detail)}
             on:lineChange={(event) => {
               follow = false;
-              firstLine = clamp(event.detail, 0, maxFirstLine);
+              firstLine = clampFirst(event.detail, totalLines, rows);
             }}
             on:rowsChange={(event) => {
               rows = event.detail;
@@ -2730,16 +2740,17 @@
             }}
             on:contextMenu={(event) => openLogContext({ ...event.detail, source: 'main' })}
           />
-          <Overview
+          <Minimap
             {api}
             {fileId}
-            {totalLines}
             {searchId}
-            {firstLine}
-            {rows}
+            total={totalLines}
+            first={firstLine}
+            visible={rows}
             {frameRevision}
             palette={theme.palette}
-            on:seek={(event) => jumpToLine(event.detail)}
+            space="file"
+            on:seek={(event) => seekFromMinimap(event.detail)}
           />
         </div>
       {:else}
@@ -2824,6 +2835,7 @@
           {highlightRules}
           {quickDefs}
           {quickWords}
+          palette={theme.palette}
           on:wordHighlight={(event) => setHighlightedWord(event.detail)}
           on:selectLine={(event) => jumpToLine(event.detail)}
           on:selection={(event) => applySelectionTime('filtered', event.detail)}

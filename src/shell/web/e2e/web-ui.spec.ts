@@ -1259,17 +1259,16 @@ test('changing the pattern keeps the search view position', async ({ page }) => 
   await search.fill('temp line');
   await search.press('Enter');
   await expect.poll(() => searchTotals(page)).toEqual({ running: false, searchTotal: 600 });
-  // The list loads its first window asynchronously once the search id changes.
-  await expect(page.locator('.pane-slot.active .filtered-row')).toHaveCount(200);
+  const filteredState = () =>
+    page.evaluate(() => (window as any).__kloggFiltered?.state ?? null);
+  // The list reads its first window asynchronously once the search id changes.
+  await expect.poll(async () => (await filteredState())?.window.count ?? 0).toBeGreaterThan(0);
 
-  // Move to the middle of the results; the virtual list reloads its window.
-  const scroll = page.locator('.pane-slot.active .filtered-scroll');
+  // Move to the middle of the results: the rows already on screen stay until
+  // the window around the new position lands.
   const firstRowLine = async () =>
     Number(await page.locator('.pane-slot.active .filtered-row').first().getAttribute('data-line'));
-  await scroll.evaluate((element) => {
-    element.scrollTop = element.scrollHeight / 2;
-    element.dispatchEvent(new Event('scroll'));
-  });
+  await page.evaluate(() => (window as any).__kloggFiltered.seek(300));
   await expect.poll(firstRowLine).toBeGreaterThan(200);
 
   const target = page.locator('.pane-slot.active .filtered-row').nth(5);
@@ -1285,12 +1284,12 @@ test('changing the pattern keeps the search view position', async ({ page }) => 
   await search.fill('INFO');
   await search.press('Enter');
   await expect.poll(() => searchTotals(page)).toEqual({ running: false, searchTotal: 600 });
-  await expect(page.locator('.pane-slot.active .filtered-row')).toHaveCount(200);
+  await expect.poll(async () => (await filteredState())?.window.count ?? 0).toBeGreaterThan(0);
   await expect(page.locator('.pane-slot.active .filtered-row.current')).toHaveAttribute(
     'data-line',
     String(targetLine),
   );
-  expect(await scroll.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+  expect((await filteredState())?.first ?? 0).toBeGreaterThan(0);
 });
 
 test('the last result row stays visible at the bottom of the search view', async ({ page }) => {
@@ -1303,9 +1302,10 @@ test('the last result row stays visible at the bottom of the search view', async
   await search.fill('INFO');
   await search.press('Enter');
   await expect.poll(() => searchTotals(page)).toEqual({ running: false, searchTotal: 300 });
-  await expect(page.locator('.pane-slot.active .filtered-row')).toHaveCount(200);
+  const filteredState = () =>
+    page.evaluate(() => (window as any).__kloggFiltered?.state ?? null);
+  await expect.poll(async () => (await filteredState())?.window.count ?? 0).toBeGreaterThan(0);
 
-  const scroll = page.locator('.pane-slot.active .filtered-scroll');
   const bottomRowVisible = async (): Promise<boolean> =>
     page.locator('.pane-slot.active .filtered-row').last().evaluate((element) => {
       const scroller = element.closest('.filtered-scroll');
@@ -1314,29 +1314,25 @@ test('the last result row stays visible at the bottom of the search view', async
       }
       const row = element.getBoundingClientRect();
       const box = scroller.getBoundingClientRect();
-      // Fully inside the scroll viewport, not merely intersecting it.
+      // Fully inside the pane, not merely intersecting it.
       return row.bottom <= box.bottom + 1 && row.top >= box.top - 1;
     });
 
-  await scroll.evaluate((element) => {
-    element.scrollTop = element.scrollHeight;
-    element.dispatchEvent(new Event('scroll'));
-  });
+  // The end of the result set: the position is clamped so the last row stays
+  // inside the pane, with one blank row below it like the desktop range.
+  await page.evaluate(() => (window as any).__kloggFiltered.seek(1e9));
   await expect(page.locator('.pane-slot.active .filtered-row').last()).toHaveAttribute(
     'data-line',
     '299',
   );
-  // A horizontal scrollbar that appears with the tail rows shrinks the client
-  // height; the anchored scroll must follow or the last row is clipped.
+  // A horizontal scrollbar that appears with the tail rows shrinks the pane;
+  // the position has to follow or the last row is clipped.
   await expect.poll(bottomRowVisible).toBe(true);
 
-  // Wrapped rows make the window average height inexact; the tail must still
-  // end inside the reachable range.
+  // Wrapped rows make the row height inexact; the tail must still end inside
+  // the reachable range.
   await page.locator('.pane-slot.active .toolbar button[title="自动折行"]').click();
-  await scroll.evaluate((element) => {
-    element.scrollTop = element.scrollHeight;
-    element.dispatchEvent(new Event('scroll'));
-  });
+  await page.evaluate(() => (window as any).__kloggFiltered.seek(1e9));
   await expect(page.locator('.pane-slot.active .filtered-row').last()).toHaveAttribute(
     'data-line',
     '299',
@@ -1354,16 +1350,14 @@ test('a mark toggle keeps the search view position', async ({ page }) => {
   await search.fill('INFO');
   await search.press('Enter');
   await expect.poll(() => searchTotals(page)).toEqual({ running: false, searchTotal: 600 });
-  await expect(page.locator('.pane-slot.active .filtered-row')).toHaveCount(200);
+  const filteredState = () =>
+    page.evaluate(() => (window as any).__kloggFiltered?.state ?? null);
+  await expect.poll(async () => (await filteredState())?.window.count ?? 0).toBeGreaterThan(0);
 
   // Go to the middle of the results and pick a row there.
-  const scroll = page.locator('.pane-slot.active .filtered-scroll');
   const firstRowLine = async () =>
     Number(await page.locator('.pane-slot.active .filtered-row').first().getAttribute('data-line'));
-  await scroll.evaluate((element) => {
-    element.scrollTop = element.scrollHeight / 2;
-    element.dispatchEvent(new Event('scroll'));
-  });
+  await page.evaluate(() => (window as any).__kloggFiltered.seek(300));
   await expect.poll(firstRowLine).toBeGreaterThan(200);
   const target = page.locator('.pane-slot.active .filtered-row').nth(5);
   const targetLine = Number(await target.getAttribute('data-line'));
@@ -1378,7 +1372,7 @@ test('a mark toggle keeps the search view position', async ({ page }) => {
   await expect
     .poll(async () => page.locator('.pane-slot.active .filtered-row.current').getAttribute('data-line'))
     .toBe(String(targetLine));
-  expect(await scroll.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+  expect((await filteredState())?.first ?? 0).toBeGreaterThan(0);
 });
 
 test('the main view cursor anchors the next search view reload', async ({ page }) => {
@@ -1391,7 +1385,9 @@ test('the main view cursor anchors the next search view reload', async ({ page }
   await search.fill('INFO');
   await search.press('Enter');
   await expect.poll(() => searchTotals(page)).toEqual({ running: false, searchTotal: 600 });
-  await expect(page.locator('.pane-slot.active .filtered-row')).toHaveCount(200);
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__kloggFiltered?.state?.window.count ?? 0))
+    .toBeGreaterThan(0);
 
   // Jump far into the file from the main view and click the line that becomes
   // visible: the shared cursor is now that source line.
@@ -1422,7 +1418,9 @@ test('a visibility change after a search view mark re-anchors on the shared curs
   await search.fill('INFO');
   await search.press('Enter');
   await expect.poll(() => searchTotals(page)).toEqual({ running: false, searchTotal: 600 });
-  await expect(page.locator('.pane-slot.active .filtered-row')).toHaveCount(200);
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__kloggFiltered?.state?.window.count ?? 0))
+    .toBeGreaterThan(0);
 
   // A mark made from the search view reloads the projection and asks to keep
   // the window.
@@ -1497,11 +1495,7 @@ test('the bottom scrolls one line past the last row, like the desktop', async ({
   await search.fill('INFO');
   await search.press('Enter');
   await expect.poll(() => searchTotals(page)).toEqual({ running: false, searchTotal: 60 });
-  const scroll = page.locator('.pane-slot.active .filtered-scroll');
-  await scroll.evaluate((element) => {
-    element.scrollTop = element.scrollHeight;
-    element.dispatchEvent(new Event('scroll'));
-  });
+  await page.evaluate(() => (window as any).__kloggFiltered.seek(1e9));
   const lastRow = page.locator('.pane-slot.active .filtered-row').last();
   await expect(lastRow).toHaveAttribute('data-line', '59');
   const gap = await lastRow.evaluate((element) => {
@@ -1514,6 +1508,32 @@ test('the bottom scrolls one line past the last row, like the desktop', async ({
     );
   });
   expect(gap).toBeGreaterThanOrEqual(18);
+});
+
+test('the wheel scrolls the search view, which owns its position', async ({ page }) => {
+  await installDefaults(page);
+  await openFile(page, createTempLog(400));
+
+  const search = page.locator('.pane-slot.active .search-input');
+  await search.fill('INFO');
+  await search.press('Enter');
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__kloggFiltered?.state?.total ?? 0))
+    .toBe(400);
+
+  // The list has no native vertical scrolling, so the wheel has to move the
+  // model or the pane cannot be scrolled with the mouse at all.
+  const box = await page.locator('.pane-slot.active .filtered-scroll').boundingBox();
+  await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
+  await page.mouse.wheel(0, 240);
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__kloggFiltered?.state?.target ?? 0))
+    .toBeGreaterThan(0);
+
+  await page.mouse.wheel(0, -240);
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__kloggFiltered?.state?.target ?? 0))
+    .toBe(0);
 });
 
 type PaneState = {
@@ -1861,15 +1881,17 @@ test('filtered projection keeps a capped scrollbar for 400k matches', async ({ p
     searchTotal: lineCount,
   });
 
-  const scroll = page.locator('.pane-slot.active .filtered-scroll');
-  const scrollHeight = await scroll.evaluate((element) => element.scrollHeight);
-  expect(scrollHeight).toBeGreaterThan(7_000_000);
-  expect(scrollHeight).toBeLessThanOrEqual(8_100_000);
+  const filteredState = () =>
+    page.evaluate(() => (window as any).__kloggFiltered?.state ?? null);
+  const listState = await filteredState();
+  expect(listState?.total ?? 0).toBe(lineCount);
+  // One window around the position, never the whole result set.
+  expect(listState?.window.count ?? 0).toBeLessThanOrEqual(2000);
 
-  await scroll.evaluate((element) => {
-    element.scrollTop = Math.round(element.scrollHeight / 2);
-    element.dispatchEvent(new Event('scroll'));
-  });
+  await page.evaluate(
+    (count) => (window as any).__kloggFiltered.seek(Math.floor(count / 2)),
+    lineCount,
+  );
   await page.waitForTimeout(700);
   const middleLine = Number(
     await page.locator('.pane-slot.active .filtered-row').first().getAttribute('data-line'),
@@ -1877,10 +1899,7 @@ test('filtered projection keeps a capped scrollbar for 400k matches', async ({ p
   expect(middleLine).toBeGreaterThan(180_000);
   expect(middleLine).toBeLessThan(240_000);
 
-  await scroll.evaluate((element) => {
-    element.scrollTop = element.scrollHeight;
-    element.dispatchEvent(new Event('scroll'));
-  });
+  await page.evaluate((count) => (window as any).__kloggFiltered.seek(count), lineCount);
   await expect
     .poll(async () => {
       const last = page.locator('.pane-slot.active .filtered-row').last();
@@ -1905,7 +1924,12 @@ test('truncating the file refreshes the live search to the new geometry', async 
   const search = page.locator('.pane-slot.active .search-input');
   await search.fill('INFO');
   await search.press('Enter');
-  await expect(page.locator('.pane-slot.active .filtered-row')).toHaveCount(50);
+  // The list renders only the rows the pane shows, so the size of the result
+  // set is the model's, not the number of rows in the DOM.
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__kloggFiltered?.state?.total ?? 0))
+    .toBe(50);
+  await expect(page.locator('.pane-slot.active .filtered-row').first()).toBeVisible();
 
   const liveState = () =>
     page.evaluate(() => {
@@ -1981,7 +2005,8 @@ test('the color label menu clears one word and all labels', async ({ page }) => 
 
 test('the F10 follow binding and the focus release cover the whole pane', async ({ page }) => {
   await installDefaults(page);
-  await openFile(page, alphaPath);
+  // The minimap only exists while the pane has something to scroll.
+  await openFile(page, createTempLog(400));
 
   const follow = page.locator('.pane-slot.active .follow-toggle');
   await clickLogRow(page, 1);
@@ -1990,7 +2015,7 @@ test('the F10 follow binding and the focus release cover the whole pane', async 
   await page.keyboard.press('F10');
   await expect(follow).not.toHaveClass(/active/);
 
-  // Clicking the splitter or the overview releases the search box focus.
+  // Clicking the splitter or the minimap releases the search box focus.
   const search = page.locator('.pane-slot.active .search-input');
   const isSearchFocused = (): Promise<boolean> =>
     page.evaluate(() => document.activeElement?.classList.contains('search-input') ?? false);
@@ -2002,7 +2027,7 @@ test('the F10 follow binding and the focus release cover the whole pane', async 
   await expect.poll(isSearchFocused).toBe(false);
 
   await search.click();
-  const overview = await page.locator('.overview, .overview-widget, canvas').first().boundingBox();
+  const overview = await page.locator('.pane-slot.active .minimap').first().boundingBox();
   await page.mouse.click(overview!.x + overview!.width / 2, overview!.y + overview!.height / 2);
   await expect.poll(isSearchFocused).toBe(false);
 });
@@ -2366,10 +2391,10 @@ test('marking a row in the filtered view keeps the list where it was', async ({ 
   await expect(page.locator('.pane-slot.active .filtered-row').first()).toBeVisible();
 
   const list = page.locator('.pane-slot.active .filtered-scroll');
-  await list.evaluate((element) => {
-    element.scrollTop = 400;
-  });
-  await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+  const filteredState = () =>
+    page.evaluate(() => (window as any).__kloggFiltered?.state ?? null);
+  await page.evaluate(() => (window as any).__kloggFiltered.seek(20));
+  await expect.poll(async () => (await filteredState())?.first ?? 0).toBeGreaterThan(0);
 
   // A row that is already in view: clicking one above the fold scrolls it into
   // view and moves the list before the shortcut is even pressed.
@@ -2383,11 +2408,11 @@ test('marking a row in the filtered view keeps the list where it was', async ({ 
   expect(visibleLine).not.toBeNull();
   await page.locator(`.pane-slot.active .filtered-row[data-line="${visibleLine}"]`).click();
 
-  const before = await list.evaluate((element) => element.scrollTop);
+  const before = (await filteredState())?.first ?? 0;
 
   // The mark shortcut marks the row the filtered view has selected.
   await page.keyboard.press('m');
   await expect(page.locator('.pane-slot.active .filtered-row.marked')).toHaveCount(1);
 
-  expect(await list.evaluate((element) => element.scrollTop)).toBe(before);
+  expect((await filteredState())?.first ?? 0).toBe(before);
 });

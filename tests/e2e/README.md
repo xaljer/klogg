@@ -112,9 +112,9 @@ The fixture is reused across runs: the tail a previous run appended is cut back 
 the recorded baseline size, so every run searches the same bytes.
 
 Assert mode fails on any `file.reload` or `search.run` during growth, follow turned
-off during the run, blank rows in the filtered view, a projection that emptied
-during growth, a filtered `scrollHeight` above the 8M px cap, and a final match
-count that differs from the ground truth.
+off during the run, blank rows in any phase, a filtered projection that emptied
+during growth, a filtered window above the 2000 row cap, and a final match count
+that differs from the ground truth.
 
 ## Splitter drag benchmark
 

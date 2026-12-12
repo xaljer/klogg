@@ -1,3 +1,5 @@
+import { windowCount, type WindowPolicy } from './scroll-model.ts';
+
 /**
  * The window the main viewport asks the server for.
  *
@@ -10,10 +12,18 @@ export interface ViewportWindow {
   visibleColumns: number;
 }
 
+/**
+ * Rows read per frame: the grid plus a few lines, so a small height change
+ * needs no new fetch. Wrapping grows the margin because one source line can
+ * become several rows.
+ */
+function fileViewPolicy(wrap: boolean): WindowPolicy {
+  return { lead: 0, overscan: wrap ? 24 : 6, cap: 2000, floor: 0 };
+}
+
 export function viewportWindow(cols: number, termRows: number, wrap: boolean): ViewportWindow {
   return {
-    // A few lines past the grid so a small height change needs no new fetch.
-    visibleLines: Math.min(2000, termRows + (wrap ? 24 : 6)),
+    visibleLines: windowCount(termRows, fileViewPolicy(wrap)),
     visibleColumns: wrap ? 0 : Math.max(cols * 2, 200),
   };
 }

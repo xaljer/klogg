@@ -12,6 +12,7 @@ function defaultDesktopSettings() {
     listenAddress: '0.0.0.0',
     port: 8080,
     token: newToken(),
+    tempDir: '',
   };
 }
 
@@ -31,6 +32,7 @@ function normalizeSettings(value) {
     port: normalizePort(value?.port),
     token:
       typeof value?.token === 'string' && value.token.length > 0 ? value.token : defaults.token,
+    tempDir: typeof value?.tempDir === 'string' ? value.tempDir.trim() : defaults.tempDir,
   };
 }
 

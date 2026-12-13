@@ -23,6 +23,8 @@
   import { createLineTextCache } from '../lib/line-text-cache';
 import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
   import { DEFAULT_LINE_HEIGHT } from '../lib/typography';
+  import { sanitizeForTerminal } from '../lib/control-chars';
+  import { renderAnsiOption, type AnsiProcessing } from '../lib/ansi';
 import { planDragRelayout, type FrameWindow } from '../lib/drag-relayout';
 import { viewportWindow } from '../lib/viewport-fetch';
   import type { ViewportLine } from '../lib/types';
@@ -58,6 +60,9 @@ import { viewportWindow } from '../lib/viewport-fetch';
   export let boldFont = false;
   export let lineHeight = DEFAULT_LINE_HEIGHT;
   export let showLineNumbers = true;
+  // How the frame composition treats ANSI escapes; changing it refetches the
+  // frame because the server composes the chunks.
+  export let ansiProcessing: AnsiProcessing = 'renderColors';
   // Longest line of the file, in characters: it bounds the horizontal scroll so
   // an unwrapped line can be read to its end (the desktop view sizes its scroll
   // bar from the same value).
@@ -218,22 +223,6 @@ import { viewportWindow } from '../lib/viewport-fetch';
     return out;
   }
 
-  // Log text is arbitrary bytes: C0 controls would move the terminal cursor.
-  function sanitize(text: string): string {
-    const map: Record<string, string> = {
-      '\u0000': '␀',
-      '\u0007': '␇',
-      '\u0008': '␈',
-      '\u000b': '␋',
-      '\u000c': '␌',
-      '\u000d': '␍',
-      '\u001b': '␛',
-    };
-    return text
-      .replace(/\t/g, '    ')
-      .replace(/[\u0000-\u0008\u000a-\u001f\u007f]/g, (ch) => map[ch] ?? '·');
-  }
-
   function rowAnsi(row: VisualRow, cols: number): string {
     const line = row.line;
     const text = row.text;
@@ -270,7 +259,7 @@ import { viewportWindow } from '../lib/viewport-fetch';
     let cursor = 0;
     for (const chunk of chunks) {
       if (chunk.start > cursor) {
-        out += sgr(line.foreColor, rowBack) + sanitize(text.slice(cursor, chunk.start));
+        out += sgr(line.foreColor, rowBack) + sanitizeForTerminal(text.slice(cursor, chunk.start));
       }
       out +=
         sgr(
@@ -279,11 +268,11 @@ import { viewportWindow } from '../lib/viewport-fetch';
           chunk.bold,
           chunk.italic,
           chunk.underline,
-        ) + sanitize(text.slice(chunk.start, chunk.start + chunk.length));
+        ) + sanitizeForTerminal(text.slice(chunk.start, chunk.start + chunk.length));
       cursor = Math.max(cursor, chunk.start + chunk.length);
     }
     if (cursor < text.length) {
-      out += sgr(line.foreColor, rowBack) + sanitize(text.slice(cursor));
+      out += sgr(line.foreColor, rowBack) + sanitizeForTerminal(text.slice(cursor));
     }
 
     if (isCurrent || (line.backColor && line.backColor !== palette.base)) {
@@ -1157,7 +1146,7 @@ import { viewportWindow } from '../lib/viewport-fetch';
       searchStartIndex,
       searchEndIndex,
       firstDisplayLineNumber: firstLine + 1,
-      ansiProcessing: 'renderColors',
+      ansiProcessing: renderAnsiOption(ansiProcessing),
       palette: {
         text: palette.text,
         base: palette.base,
@@ -1276,6 +1265,7 @@ import { viewportWindow } from '../lib/viewport-fetch';
       firstLine,
       totalLines,
       frameRevision,
+      ansiProcessing,
       frameCols(),
       frameRows(),
       wrap,
@@ -1595,6 +1585,7 @@ import { viewportWindow } from '../lib/viewport-fetch';
     void searchRegex;
     void searchCase;
     void searchStartIndex;
+    void ansiProcessing;
     void palette;
     scheduleRender();
   }

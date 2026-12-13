@@ -135,6 +135,20 @@ std::string toUtf8( const std::filesystem::path& path )
     return std::string( reinterpret_cast<const char*>( text.data() ), text.size() );
 }
 
+// Root for server-owned temporary files. --root wins over the temp dir: the
+// clipboard snapshot is reopened through file.open, whose allowlist is --root,
+// so a snapshot outside the root would not load.
+std::filesystem::path tempFilesRoot( const ServerOptions& options, std::error_code& error )
+{
+    if ( !options.root.empty() ) {
+        return options.root;
+    }
+    if ( !options.tempDir.empty() ) {
+        return options.tempDir;
+    }
+    return std::filesystem::temp_directory_path( error );
+}
+
 std::string percentDecode( const std::string& value )
 {
     std::string result;
@@ -682,13 +696,10 @@ RpcResponse RpcDispatcher::dispatch( const std::string& method, const std::strin
             }
 
             std::error_code error;
-            auto cacheRoot = options_.root.empty()
-                                 ? std::filesystem::temp_directory_path( error )
-                                 : options_.root;
+            const auto cacheRoot = tempFilesRoot( options_, error ) / ".klogg-url-cache";
             if ( error ) {
                 return fail( 500, "InternalError", "cannot resolve temporary directory" );
             }
-            cacheRoot /= ".klogg-url-cache";
             std::filesystem::create_directories( cacheRoot, error );
             if ( error ) {
                 return fail( 500, "InternalError", "cannot create download directory" );
@@ -831,14 +842,12 @@ RpcResponse RpcDispatcher::dispatch( const std::string& method, const std::strin
             }
 
             std::error_code error;
-            auto cacheDir = options_.root.empty()
-                                ? std::filesystem::temp_directory_path( error )
-                                : options_.root;
+            const auto cacheBase = tempFilesRoot( options_, error );
             if ( error ) {
                 return fail( 500, "InternalError", "cannot resolve temporary directory" );
             }
             // Keep the snapshot inside the configured root so file.open accepts it.
-            cacheDir /= ".klogg-clipboard-cache";
+            const auto cacheDir = cacheBase / ".klogg-clipboard-cache";
             std::filesystem::create_directories( cacheDir, error );
             if ( error ) {
                 return fail( 500, "InternalError", "cannot create clipboard cache directory: " + error.message() + " (" + toUtf8( cacheDir ) + ")" );

@@ -33,6 +33,8 @@
 
 #include "httplib.h"
 #include "klogg/server/server.h"
+#include "klogg/server/temp_root.h"
+#include "paths.h"
 
 using namespace klogg;
 using nlohmann::json;
@@ -43,6 +45,14 @@ struct ApiResult {
     int status = 0;
     json body;
 };
+
+// UTF-8 generic format (forward slashes on every platform), matching the paths
+// the server returns over JSON.
+std::string pathText( const std::filesystem::path& path )
+{
+    const auto text = path.generic_u8string();
+    return std::string( reinterpret_cast<const char*>( text.data() ), text.size() );
+}
 
 struct TempDir {
     std::filesystem::path path;
@@ -450,6 +460,92 @@ TEST_CASE( "server: root allowlist", "[server]" )
         = post( *client, "fs.list", { { "path", directory.path.string() } }, clientId );
     REQUIRE( outsideListing.status == 403 );
     REQUIRE( outsideListing.body[ "error" ][ "code" ] == "Forbidden" );
+}
+
+TEST_CASE( "server: temp dir hosts the clipboard snapshot", "[server]" )
+{
+    TempDir directory;
+    const auto tempRoot = directory.path / "temp";
+    std::filesystem::create_directories( tempRoot );
+
+    server::ServerOptions options;
+    options.tempDir = tempRoot;
+    TestServer testServer( options );
+    auto client = makeClient( testServer.port );
+    const auto clientId = connectClient( *client );
+
+    const auto saved = post( *client, "file.saveTemp", { { "text", "clipboard line" } }, clientId );
+    REQUIRE( saved.status == 200 );
+    const auto path
+        = platform::paths::pathFromUtf8( saved.body[ "value" ][ "path" ].get<std::string>() );
+    REQUIRE( std::filesystem::is_regular_file( path ) );
+    REQUIRE( pathText( path.parent_path() ) == pathText( tempRoot / ".klogg-clipboard-cache" ) );
+
+    const auto opened = post( *client, "file.open", { { "path", pathText( path ) } }, clientId );
+    REQUIRE( opened.status == 200 );
+}
+
+TEST_CASE( "server: root wins over temp dir for temporary files", "[server]" )
+{
+    TempDir directory;
+    const auto root = directory.path / "root";
+    const auto tempRoot = directory.path / "temp";
+    std::filesystem::create_directories( root );
+    std::filesystem::create_directories( tempRoot );
+
+    server::ServerOptions options;
+    options.root = root;
+    options.tempDir = tempRoot;
+    TestServer testServer( options );
+    auto client = makeClient( testServer.port );
+    const auto clientId = connectClient( *client );
+
+    const auto saved = post( *client, "file.saveTemp", { { "text", "clipboard line" } }, clientId );
+    REQUIRE( saved.status == 200 );
+    const auto path
+        = platform::paths::pathFromUtf8( saved.body[ "value" ][ "path" ].get<std::string>() );
+    // --root keeps the snapshot openable through file.open's allowlist, so
+    // tempDir is not used at all when a root is configured.
+    REQUIRE( pathText( path.parent_path() ) == pathText( root / ".klogg-clipboard-cache" ) );
+    REQUIRE( pathText( path.parent_path() ).rfind( pathText( tempRoot ), 0 ) != 0 );
+
+    const auto opened = post( *client, "file.open", { { "path", pathText( path ) } }, clientId );
+    REQUIRE( opened.status == 200 );
+}
+
+TEST_CASE( "server: temp root resolution prefers CLI, then config, then system temp", "[server]" )
+{
+    TempDir directory;
+    const auto cliDir = directory.path / "cli";
+    const auto configDir = directory.path / "config";
+    const auto systemTemp = directory.path / "system";
+
+    const auto fromCli = server::resolveServerTempRoot( pathText( cliDir ), pathText( configDir ),
+                                                        pathText( systemTemp ) );
+    REQUIRE( fromCli == pathText( cliDir / "klogg_temp" ) );
+    REQUIRE( std::filesystem::is_directory( platform::paths::pathFromUtf8( fromCli ) ) );
+
+    const auto fromConfig = server::resolveServerTempRoot( std::string{}, pathText( configDir ),
+                                                           pathText( systemTemp ) );
+    REQUIRE( fromConfig == pathText( configDir / "klogg_temp" ) );
+
+    const auto fromSystem
+        = server::resolveServerTempRoot( std::string{}, std::string{}, pathText( systemTemp ) );
+    REQUIRE( fromSystem == pathText( systemTemp / "klogg_temp" ) );
+}
+
+TEST_CASE( "server: unusable CLI temp dir falls back like the Qt shell", "[server]" )
+{
+    TempDir directory;
+    const auto blocker = writeLog( directory.path, "blocker", 1 );
+    const auto configDir = directory.path / "config";
+    const auto systemTemp = directory.path / "system";
+
+    // A path under a regular file cannot be created; the CLI value wins over the
+    // config, so the fallback is the system temp folder, not the config folder.
+    const auto resolved = server::resolveServerTempRoot(
+        pathText( blocker / "sub" ), pathText( configDir ), pathText( systemTemp ) );
+    REQUIRE( resolved == pathText( systemTemp / "klogg_temp" ) );
 }
 
 TEST_CASE( "server: fs.stat describes a path without opening it", "[server]" )

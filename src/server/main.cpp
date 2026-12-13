@@ -26,13 +26,18 @@
 #include <csignal>
 #include <cstddef>
 #include <cstdlib>
+#include <filesystem>
 #include <iostream>
 #include <string>
+#include <system_error>
 #include <thread>
 
 #include "klogg/server/server.h"
+#include "klogg/server/temp_root.h"
 
 #include "klogg_version.h"
+#include "paths.h"
+#include "settings.h"
 #include "userdata.h"
 
 namespace {
@@ -44,6 +49,12 @@ void onSignal( int )
     stopRequested = true;
 }
 
+std::string pathToUtf8( const std::filesystem::path& path )
+{
+    const auto text = path.generic_u8string();
+    return std::string( reinterpret_cast<const char*>( text.data() ), text.size() );
+}
+
 void printUsage()
 {
     std::cout << "Usage: klogg_server [options]\n"
@@ -52,13 +63,20 @@ void printUsage()
               << "  --listen <addr>     listen address (default 127.0.0.1)\n"
               << "  --token <token>     bearer token for /api (or KLOGG_SERVER_TOKEN)\n"
               << "  --root <dir>        only allow opening files under this directory\n"
+              << "  --temp-dir <dir>    directory for temporary files (default: user config\n"
+              << "                      files/temp_directory, then the system temp folder)\n"
               << "  --web-root <dir>    serve the built web UI from this directory\n"
               << "  --cors              allow any CORS origin (development)\n"
               << "  --max-body <bytes>  request body limit (default 1048576)\n"
               << "  --version           print the version and exit\n"
               << "  -h, --help          this help\n"
               << "\n"
-              << "A non-loopback --listen address requires --token.\n";
+              << "A non-loopback --listen address requires --token.\n"
+              << "\n"
+              << "Temporary files (URL downloads, clipboard snapshots) go to --temp-dir\n"
+              << "when set, otherwise to files/temp_directory from the user config,\n"
+              << "otherwise to the system temp folder. With --root they stay under\n"
+              << "--root instead, because file.open only accepts paths inside it.\n";
 }
 
 bool parsePort( const std::string& text, int& port )
@@ -105,6 +123,7 @@ std::string takeValue( int& index, int argc, char* argv[], const std::string& op
 int main( int argc, char* argv[] )
 {
     klogg::server::ServerOptions options;
+    std::string tempDirArgument;
 
     if ( const auto* token = std::getenv( "KLOGG_SERVER_TOKEN" ); token != nullptr ) {
         options.token = token;
@@ -150,6 +169,14 @@ int main( int argc, char* argv[] )
         }
         if ( argument.rfind( "--token=", 0 ) == 0 ) {
             options.token = argument.substr( 8 );
+            continue;
+        }
+        if ( argument == "--temp-dir" ) {
+            tempDirArgument = takeValue( i, argc, argv, argument );
+            continue;
+        }
+        if ( argument.rfind( "--temp-dir=", 0 ) == 0 ) {
+            tempDirArgument = argument.substr( 11 );
             continue;
         }
         if ( argument == "--root" ) {
@@ -201,6 +228,19 @@ int main( int argc, char* argv[] )
 
     platform::userdata::initialize( false );
 
+    std::error_code tempError;
+    const auto systemTempDir = std::filesystem::temp_directory_path( tempError );
+    if ( tempError ) {
+        std::cerr << "cannot resolve the system temporary directory: " << tempError.message()
+                  << "\n";
+        return 1;
+    }
+
+    const auto tempRoot = klogg::server::resolveServerTempRoot(
+        tempDirArgument, platform::userdata::config().getString( "files/temp_directory" ),
+        pathToUtf8( systemTempDir ) );
+    options.tempDir = platform::paths::pathFromUtf8( tempRoot );
+
     auto session = klogg::api::Session::create();
     if ( !session ) {
         std::cerr << "cannot create session: " << session.error().message << "\n";
@@ -221,6 +261,13 @@ int main( int argc, char* argv[] )
 
     std::cout << "klogg_server " << kloggAppVersion() << " listening on " << ( *server )->url()
               << std::endl;
+    if ( options.root.empty() ) {
+        std::cout << "temporary files in " << tempRoot << std::endl;
+    }
+    else {
+        std::cout << "temporary files in " << pathToUtf8( options.root ) << " (--root)"
+                  << std::endl;
+    }
     if ( !options.token.empty() ) {
         std::cout << "bearer token required for /api" << std::endl;
     }

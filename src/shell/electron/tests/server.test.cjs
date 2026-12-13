@@ -46,6 +46,30 @@ test('builds loopback and server-mode arguments', () => {
   );
 });
 
+test('passes the temporary folder only when one is configured', () => {
+  assert.deepEqual(
+    buildServerArgs({ webRoot: 'C:\\web' }),
+    ['--port', '0', '--listen', '127.0.0.1', '--web-root', 'C:\\web'],
+  );
+  assert.deepEqual(
+    buildServerArgs({ webRoot: 'C:\\web', tempDir: '' }),
+    ['--port', '0', '--listen', '127.0.0.1', '--web-root', 'C:\\web'],
+  );
+  assert.deepEqual(
+    buildServerArgs({ webRoot: 'C:\\web', tempDir: 'D:\\klogg temp' }),
+    [
+      '--port',
+      '0',
+      '--listen',
+      '127.0.0.1',
+      '--temp-dir',
+      'D:\\klogg temp',
+      '--web-root',
+      'C:\\web',
+    ],
+  );
+});
+
 test('redacts the bearer token from the server log', () => {
   const args = ['--port', '8080', '--listen', '0.0.0.0', '--token', 'secret', '--web-root', 'C:\\web'];
   const redacted = redactServerArgs(args).join(' ');

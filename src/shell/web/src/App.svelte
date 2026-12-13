@@ -39,6 +39,13 @@
     type RecorderCommand,
     type WebSettings,
   } from './lib/settings';
+  import {
+    applyViewHandoff,
+    readViewHandoff,
+    stripViewHandoff,
+    viewHandoffState,
+    type ViewHandoffState,
+  } from './lib/view-handoff';
 
   import ConnectionBadge from './components/ConnectionBadge.svelte';
   import ContextMenu from './components/ContextMenu.svelte';
@@ -66,6 +73,9 @@
     title: string;
     pane: any;
     restoreState?: Record<string, unknown> | null;
+    // One-shot view handed over by another window; consumed while the file
+    // opens and never written to the session.
+    initialView?: ViewHandoffState | null;
     recorderCommand?: string;
     pinned: boolean;
   }
@@ -232,10 +242,25 @@
     return /^[A-Za-z]:$/.test(head) ? `${head}\\` : head;
   }
 
-  function openInNewWindow(path: string): void {
+  function openInNewWindow(tab: TabDescriptor): void {
     const url = new URL(window.location.href);
-    url.searchParams.set('file', path);
+    url.searchParams.set('file', tab.path);
+    const session = tab.pane?.getSession?.() ?? null;
+    const split = tab.pane?.getSplitPercent?.();
+    // A pane that has not opened its file yet has no view worth handing over.
+    const view = session?.opened === true ? viewHandoffState({ ...session, split }) : null;
+    applyViewHandoff(url, view);
     window.open(url.toString(), '_blank', 'noopener');
+  }
+
+  function stripViewHandoffFromAddressBar(): void {
+    try {
+      const url = new URL(window.location.href);
+      stripViewHandoff(url);
+      window.history.replaceState(null, '', url.toString());
+    } catch {
+      // history may be unavailable in sandboxed frames
+    }
   }
 
   function updateUrl(path: string | null): void {
@@ -285,6 +310,7 @@
     recorderCommand?: string,
     trackRecent = true,
     pinned = false,
+    initialView: ViewHandoffState | null = null,
   ): void {
     const trimmed = path.trim();
     if (!trimmed) {
@@ -307,6 +333,7 @@
       title: displayName(trimmed),
       pane: null,
       restoreState,
+      initialView,
       recorderCommand,
       pinned,
     };
@@ -666,6 +693,12 @@
   }
 
   function onOpened(tabId: string, info: FileInfo): void {
+    const tab = tabs.find((item) => item.id === tabId);
+    if (tab) {
+      // The pane consumed the handoff while opening the file; drop it so a
+      // second open of this tab cannot replay a stale position.
+      tab.initialView = null;
+    }
     setTabMeta(tabId, info.path, displayName(info.path));
     if (activeId === tabId) {
       updateUrl(info.path);
@@ -753,7 +786,7 @@
         break;
       case 'tab-open-window':
         if (tab) {
-          openInNewWindow(tab.path);
+          openInNewWindow(tab);
         }
         break;
       case 'tab-copy-path':
@@ -1038,7 +1071,11 @@
 
       const requested = new URLSearchParams(window.location.search).get('file');
       if (requested) {
-        openPath(requested);
+        // View state from the window that opened this one: applied once by
+        // the pane, then removed so a reload does not restore a stale view.
+        const initialView = readViewHandoff(window.location.search);
+        openPath(requested, null, undefined, true, false, initialView);
+        stripViewHandoffFromAddressBar();
       } else if (!restoreTabs()) {
         const initial = lastPath();
         if (initial) {
@@ -1147,6 +1184,7 @@
           {api}
           path={tab.path}
           restoreState={tab.restoreState ?? null}
+          initialView={tab.initialView ?? null}
           defaultWrap={settings.autoWrap}
           defaultFollow={settings.autoFollow}
           theme={paneTheme}
@@ -1157,6 +1195,7 @@
           boldFont={settings.boldFont}
           showMainLineNumbers={settings.showMainLineNumbers}
           showFilteredLineNumbers={settings.showFilteredLineNumbers}
+          ansiProcessing={settings.ansiProcessing}
           defaultSearchRegex={settings.defaultSearchRegex}
           defaultSearchCaseSensitive={settings.defaultSearchCaseSensitive}
           defaultEncoding={settings.defaultEncoding}

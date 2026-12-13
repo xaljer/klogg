@@ -1,6 +1,11 @@
 import type { LanguageSetting } from './i18n';
 // Node runs the unit tests on the sources directly, so runtime imports need the
 // explicit extension (see allowImportingTsExtensions in tsconfig.json).
+import {
+  DEFAULT_ANSI_PROCESSING,
+  normalizeAnsiProcessing,
+  type AnsiProcessing,
+} from './ansi.ts';
 import { isThemeId, type ThemeId } from './theme.ts';
 
 export type ShortcutMap = Record<string, string[]>;
@@ -36,6 +41,7 @@ export interface WebSettings {
   autoFollow: boolean;
   language: LanguageSetting;
   theme: ThemeId;
+  ansiProcessing: AnsiProcessing;
   fontFamily: string;
   fontSize: number;
   boldFont: boolean;
@@ -229,6 +235,7 @@ export function defaultSettings(): WebSettings {
     autoFollow: false,
     language: 'auto',
     theme: 'mocha',
+    ansiProcessing: DEFAULT_ANSI_PROCESSING,
     fontFamily: '"Cascadia Mono", Consolas, monospace',
     fontSize: 13,
     boldFont: false,
@@ -287,6 +294,7 @@ export function loadSettings(): WebSettings {
           ? parsed.language
           : fallback.language,
       theme: isThemeId(parsed.theme) ? parsed.theme : fallback.theme,
+      ansiProcessing: normalizeAnsiProcessing(parsed.ansiProcessing),
       fontFamily:
         typeof parsed.fontFamily === 'string' && parsed.fontFamily.trim()
           ? parsed.fontFamily.trim()

@@ -1,3 +1,4 @@
+import type { LineAnsiMode } from './ansi';
 import type {
   ArchiveListing,
   BrowseResult,
@@ -196,7 +197,7 @@ export class ApiClient {
     fileId: number,
     from: number,
     count: number,
-    ansi: 'raw' | 'strip' = 'strip',
+    ansi: LineAnsiMode = 'strip',
   ): Promise<{ lines: LineData[] }> {
     return this.call<{ lines: LineData[] }>('lines.get', { fileId, from, count, ansi });
   }
@@ -205,7 +206,7 @@ export class ApiClient {
     searchId: number,
     fromIndex: number,
     count: number,
-    ansi: 'raw' | 'strip' = 'strip',
+    ansi: LineAnsiMode = 'strip',
   ): Promise<{ lines: LineData[] }> {
     return this.call<{ lines: LineData[] }>('search.filteredLines', {
       searchId,

@@ -421,6 +421,15 @@
               <input type="checkbox" bind:checked={localSettings.showFilteredLineNumbers} />
             </label>
             <label class="settings-row">
+              <span>{$t('settings.ansiProcessing')}</span>
+              <select bind:value={localSettings.ansiProcessing}>
+                <option value="none">{$t('settings.ansiNone')}</option>
+                <option value="strip">{$t('settings.ansiStrip')}</option>
+                <option value="renderColors">{$t('settings.ansiRenderColors')}</option>
+              </select>
+            </label>
+            <p class="settings-hint">{$t('settings.ansiHint')}</p>
+            <label class="settings-row">
               <span>{$t('settings.wordHighlightBackground')}</span>
               <ColorField
                 value={localSettings.wordHighlightBackground}

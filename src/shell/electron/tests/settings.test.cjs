@@ -56,6 +56,7 @@ test('desktop settings provide server-mode defaults and a token', () => {
   assert.equal(settings.listenAddress, '0.0.0.0');
   assert.equal(settings.port, 8080);
   assert.match(settings.token, /^[0-9a-f]{48}$/);
+  assert.equal(settings.tempDir, '');
 });
 
 test('desktop settings sanitize invalid values and round-trip', () => {
@@ -68,6 +69,7 @@ test('desktop settings sanitize invalid values and round-trip', () => {
       listenAddress: '',
       port: 99999,
       token: '',
+      tempDir: 42,
     }),
   );
 
@@ -76,8 +78,12 @@ test('desktop settings sanitize invalid values and round-trip', () => {
   assert.equal(loaded.listenAddress, '0.0.0.0');
   assert.equal(loaded.port, 8080);
   assert.match(loaded.token, /^[0-9a-f]{48}$/);
+  assert.equal(loaded.tempDir, '');
 
+  loaded.tempDir = '  D:\\klogg temp  ';
   saveDesktopSettings(file, loaded);
-  assert.deepEqual(loadDesktopSettings(file), loaded);
+  const reloaded = loadDesktopSettings(file);
+  assert.equal(reloaded.tempDir, 'D:\\klogg temp');
+  assert.deepEqual(reloaded, { ...loaded, tempDir: 'D:\\klogg temp' });
   fs.rmSync(dir, { recursive: true, force: true });
 });

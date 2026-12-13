@@ -67,7 +67,8 @@ with:
   "serverMode": true,
   "listenAddress": "0.0.0.0",
   "port": 8080,
-  "token": "<generated token>"
+  "token": "<generated token>",
+  "tempDir": ""
 }
 ```
 
@@ -76,6 +77,13 @@ directory. **Show Server Address�?* in the tray menu displays the local and
 external URLs and **Copy Server Address** copies the external URL. Remote
 clients must append the token as `?token=...`; the Web UI sends it as an
 `Authorization: Bearer` header for RPC and as a query parameter for SSE.
+
+`tempDir` is the host-side temporary folder passed to
+`klogg_server --temp-dir`; URL downloads and clipboard snapshots stay below it.
+An empty value uses `files/temp_directory` from the shared config, then the
+system temp folder. **Temporary folder…** in the tray menu picks a directory,
+saves it and restarts the sidecar; **Open Server Settings File** remains the
+manual escape hatch.
 
 Server mode is one sidecar, not a second server. A standalone
 `klogg_server.exe` started separately is a different process/session.

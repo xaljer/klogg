@@ -41,6 +41,7 @@ export interface LineData {
 export interface AnsiSegment {
   start: number;
   end: number;
+  /** "#aarrggbb" (alpha first); empty when the segment carries no colour. */
   fg: string;
   bg: string;
   bold: boolean;

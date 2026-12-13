@@ -45,6 +45,12 @@ struct ServerOptions {
     // Optional allowlist for file.open. Empty = any path the process can read.
     std::filesystem::path root;
 
+    // Directory for server-owned temporary files (URL download cache and
+    // clipboard snapshots). Empty = the system temp folder. Ignored when root is
+    // set: those files stay under root because the path file.saveTemp returns is
+    // reopened through file.open, which enforces the root allowlist.
+    std::filesystem::path tempDir;
+
     // Optional directory with the built web UI. Empty = the built-in status
     // page only.
     std::filesystem::path webRoot;

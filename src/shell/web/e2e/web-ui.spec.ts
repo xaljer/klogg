@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Page, type Request } from '@playwright/test';
 
 const fixtureRoot = path.resolve(process.cwd(), 'e2e/fixtures');
 const alphaPath = path.join(fixtureRoot, 'alpha.log');
@@ -99,6 +99,21 @@ async function setAutoRun(page: Page, enabled: boolean): Promise<void> {
   } else {
     await autoRun.uncheck();
   }
+  await page.locator('.settings-footer .primary').click();
+  await expect(page.locator('.settings-dialog')).toHaveCount(0);
+}
+
+async function setAnsiMode(page: Page, mode: 'none' | 'strip' | 'renderColors'): Promise<void> {
+  await page.locator('.settings-button:not(.theme-toggle)').click();
+  await page
+    .locator('.settings-tabs button')
+    .filter({ hasText: '视图' })
+    .click();
+  await page
+    .locator('.settings-row')
+    .filter({ hasText: 'ANSI 转义处理' })
+    .locator('select')
+    .selectOption(mode);
   await page.locator('.settings-footer .primary').click();
   await expect(page.locator('.settings-dialog')).toHaveCount(0);
 }
@@ -1091,6 +1106,21 @@ function createTempLogFrom(lines: string[]): string {
   return file;
 }
 
+/** A log whose first line carries a truecolor ANSI foreground. */
+function createAnsiLog(): string {
+  const file = path.join(
+    fixtureRoot,
+    `.tmp-ansi-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.log`,
+  );
+  const lines = [
+    '2026-10-25T10:00:00.000Z INFO \u001b[38;2;255;0;0mRED-ANSI\u001b[0m marker',
+    '2026-10-25T10:00:01.000Z INFO plain marker',
+  ];
+  fs.writeFileSync(file, `${lines.join('\n')}\n`, 'utf8');
+  tempLogs.push(file);
+  return file;
+}
+
 /** A log whose second line is far longer than any viewport, with a tail marker. */
 function createLongLineLog(payloadLength: number): string {
   const file = path.join(
@@ -1541,6 +1571,11 @@ type PaneState = {
   firstLine: number;
   selectionRange: string;
   statusMessage: string;
+  wrap: boolean;
+  visibility: string;
+  searchId: number | null;
+  searchTotal: number;
+  mainPercent: number;
 };
 
 function paneState(page: Page): Promise<PaneState> {
@@ -2120,9 +2155,13 @@ test('a double clicked word outranks a color label and clears on the next click'
 
   const overlay = page.locator('.word-hit-overlay').first();
   await expect(overlay).toBeVisible();
-  expect(await overlay.textContent()).toBe('INFO');
-  const background = await overlay.evaluate((element) => getComputedStyle(element).backgroundColor);
-  expect(background.startsWith('rgb(')).toBe(true);
+  await expect(overlay).toHaveText('INFO');
+  // The overlay list is rebuilt on every relayout, so a locator can resolve to
+  // a node that was replaced before the style is read (its computed style is
+  // then empty). Poll so the next attempt sees the live node.
+  await expect
+    .poll(() => overlay.evaluate((element) => getComputedStyle(element).backgroundColor))
+    .toMatch(/^rgb\(/);
 
   // A right press keeps the marker: the context menu acts on the selection the
   // marker belongs to, so dropping it there would lose that selection.
@@ -2260,17 +2299,27 @@ test('copy with colors keeps every line of a whole-file selection', async ({ pag
   await expect.poll(async () => chunks.reduce((sum, count) => sum + count, 0), { timeout: 30000 }).toBe(total);
   expect(chunks.length).toBeGreaterThan(1);
 
-  const payload = await page.evaluate(async () => {
-    for (const item of await navigator.clipboard.read()) {
-      if (item.types.includes('text/html')) {
-        return {
-          html: await (await item.getType('text/html')).text(),
-          text: await (await item.getType('text/plain')).text(),
-        };
+  // The copy is written after the last chunk arrives, so the clipboard can
+  // still hold the sentinel for a moment: retry the read like the other
+  // clipboard tests do instead of racing the write.
+  const readClipboard = (): Promise<{ html: string; text: string } | null> =>
+    page.evaluate(async () => {
+      for (const item of await navigator.clipboard.read()) {
+        if (item.types.includes('text/html')) {
+          return {
+            html: await (await item.getType('text/html')).text(),
+            text: await (await item.getType('text/plain')).text(),
+          };
+        }
       }
-    }
-    return null;
-  });
+      return null;
+    });
+
+  let payload = await readClipboard();
+  for (let attempt = 0; attempt < 40 && !payload; attempt++) {
+    await page.waitForTimeout(100);
+    payload = await readClipboard();
+  }
   expect(payload).not.toBeNull();
   expect(payload!.text.split('\n').length).toBe(total);
   expect(payload!.html.split('<pre').length - 1).toBe(1);
@@ -2415,4 +2464,198 @@ test('marking a row in the filtered view keeps the list where it was', async ({ 
   await expect(page.locator('.pane-slot.active .filtered-row.marked')).toHaveCount(1);
 
   expect((await filteredState())?.first ?? 0).toBe(before);
+});
+
+test('ANSI colours follow the setting in the main and the filtered view', async ({ page }) => {
+  await installDefaults(page);
+  await openFile(page, createAnsiLog());
+
+  const viewportCell = (row: number, marker: string) =>
+    page.evaluate(
+      ({ row, marker }) => {
+        const term = (
+          window as Window & { __kloggViewport?: { term?: import('xterm').Terminal } }
+        ).__kloggViewport?.term;
+        if (!term) {
+          throw new Error('viewport missing');
+        }
+        const line = term.buffer.active.getLine(row);
+        const text = line?.translateToString(true) ?? '';
+        const index = text.indexOf(marker);
+        const cell = index >= 0 ? line?.getCell(index) : undefined;
+        return { text, color: cell?.getFgColor() ?? -1 };
+      },
+      { row, marker },
+    );
+
+  await expect.poll(async () => (await viewportCell(0, 'RED-ANSI')).color).toBe(0xff0000);
+  expect((await viewportCell(0, 'RED-ANSI')).text).toContain('RED-ANSI');
+  // The cell a line without ANSI colours gets: the palette foreground the frame
+  // writes for every plain run.
+  const plainColor = (await viewportCell(1, 'plain marker')).color;
+  expect(plainColor).toBeGreaterThanOrEqual(0);
+  expect(plainColor).not.toBe(0xff0000);
+
+  // Strip: the pane is already open, so the frame has to be refetched without
+  // reopening the file; the ANSI run falls back to the plain foreground.
+  await setAnsiMode(page, 'strip');
+  await expect.poll(async () => (await viewportCell(0, 'RED-ANSI')).color).toBe(plainColor);
+  expect((await viewportCell(0, 'RED-ANSI')).text).toContain('RED-ANSI marker');
+
+  await setAnsiMode(page, 'renderColors');
+  await expect.poll(async () => (await viewportCell(0, 'RED-ANSI')).color).toBe(0xff0000);
+
+  const search = page.locator('.pane-slot.active .search-input');
+  await search.fill('INFO');
+  await search.press('Enter');
+  await expect(page.locator('.pane-slot.active .filtered-row').first()).toBeVisible();
+
+  const ansiSpans = () =>
+    page.locator('.pane-slot.active .filtered-text span').evaluateAll((elements) =>
+      elements.map((element) => ({
+        text: element.textContent ?? '',
+        color: getComputedStyle(element).color,
+      })),
+    );
+
+  // The search highlights INFO, so the ANSI text stays a plain span.
+  await expect
+    .poll(async () => (await ansiSpans()).some((span) => span.text === 'RED-ANSI'))
+    .toBe(true);
+  expect((await ansiSpans()).find((span) => span.text === 'RED-ANSI')?.color).toBe(
+    'rgb(255, 0, 0)',
+  );
+
+  // Raw mode keeps the escape sequences in the row text and draws them visibly.
+  await setAnsiMode(page, 'none');
+  await expect
+    .poll(() => page.locator('.pane-slot.active .filtered-text').first().textContent())
+    .toContain('␛');
+  await expect
+    .poll(async () => (await ansiSpans()).some((span) => span.text === 'RED-ANSI'))
+    .toBe(false);
+});
+
+test('open in new window carries the view state without running the search', async ({
+  page,
+  context,
+}) => {
+  const file = createTempLog(400);
+  await installDefaults(page);
+  await openFile(page, file);
+
+  // Park the view in the middle of the file: the top line is what the desktop
+  // hands over, so it must not be the default 0.
+  const goTo = page.locator('.pane-slot.active .go-line');
+  await goTo.fill('201');
+  await goTo.press('Enter');
+  await expect.poll(async () => (await paneState(page)).firstLine).toBeGreaterThan(0);
+
+  // A view that differs from the defaults: wrapped, mark visibility only.
+  await clickLogRow(page, 3);
+  await page.keyboard.press('w');
+  await expect.poll(async () => (await paneState(page)).wrap).toBe(true);
+  await page.locator('.pane-slot.active select.visibility').selectOption('marks');
+  await expect.poll(async () => (await paneState(page)).visibility).toBe('marks');
+
+  // The pattern is only typed and the case toggle flipped: the source window
+  // has not run a search, and neither may the new one.
+  const search = page.locator('.pane-slot.active .search-input');
+  await search.fill('INFO');
+  await page.locator('.pane-slot.active label.toggle').nth(0).click();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          document.querySelector<HTMLInputElement>(
+            '.pane-slot.active label.toggle input[type=checkbox]',
+          )?.checked ?? false,
+      ),
+    )
+    .toBe(true);
+  expect((await paneState(page)).searchTotal).toBe(0);
+  expect((await paneState(page)).searchId).toBeNull();
+
+  // Read the top line only now: the view changes above may have re-anchored it,
+  // and this is the value the handoff must carry.
+  const sourceFirstLine = (await paneState(page)).firstLine;
+
+  // The popup strips the handoff from its address bar once its app connects, so
+  // take the URL from the navigation request: the browser issues it before any
+  // page script can rewrite history, however fast api.connect resolves.
+  const navigationUrls: string[] = [];
+  const collectNavigation = (request: Request): void => {
+    if (request.isNavigationRequest()) {
+      navigationUrls.push(request.url());
+    }
+  };
+  context.on('request', collectNavigation);
+  const handoffNavigationUrl = (): string =>
+    navigationUrls.find((value) => new URL(value).searchParams.has('line')) ?? '';
+
+  const newPagePromise = context.waitForEvent('page');
+  await page.locator('.file-tab').first().click({ button: 'right' });
+  await page.locator('.context-item').filter({ hasText: '在新窗口打开' }).click();
+  const popup = await newPagePromise;
+
+  await expect.poll(handoffNavigationUrl).not.toBe('');
+  context.off('request', collectNavigation);
+  const handoff = new URL(handoffNavigationUrl()).searchParams;
+  expect(handoff.get('file')).toContain(path.basename(file));
+  expect(handoff.get('line')).toBe(String(sourceFirstLine));
+  expect(handoff.get('wrap')).toBe('1');
+  expect(handoff.get('visibility')).toBe('marks');
+  expect(handoff.get('search')).toBe('INFO');
+  expect(handoff.get('searchCase')).toBe('1');
+  expect(handoff.get('searchRegex')).toBe('1');
+  expect(handoff.get('searchInvert')).toBe('0');
+  expect(handoff.get('split')).toMatch(/^\d+(?:\.\d+)?$/);
+
+  // The state polls below retry, but the snapshot read must not run before the
+  // app has installed its debug hook.
+  await expect
+    .poll(() =>
+      popup.evaluate(() => Boolean((window as Window & { __klogg?: unknown }).__klogg)),
+    )
+    .toBe(true);
+
+  // Same position and view context in the new window.
+  await expect.poll(async () => (await paneState(popup)).firstLine).toBe(sourceFirstLine);
+  const opened = await paneState(popup);
+  expect(opened.wrap).toBe(true);
+  expect(opened.visibility).toBe('marks');
+  expect(opened.mainPercent).toBe(Number(handoff.get('split')));
+  await expect(popup.locator('.pane-slot.active select.visibility')).toHaveValue('marks');
+  await expect(popup.locator('.pane-slot.active .viewport')).not.toHaveClass(/no-wrap/);
+
+  // Prefilled pattern and flag, no result set, no search id.
+  await expect(popup.locator('.pane-slot.active .search-input')).toHaveValue('INFO');
+  await expect(popup.locator('.pane-slot.active label.toggle').nth(0)).toHaveClass(/active/);
+  expect(opened.searchTotal).toBe(0);
+  expect(opened.searchId).toBeNull();
+  await expect(popup.locator('.pane-slot.active .filtered-row')).toHaveCount(0);
+
+  // The handoff is transient: the address bar keeps the file and nothing else.
+  await expect
+    .poll(() =>
+      popup.evaluate((keys) => {
+        const query = new URLSearchParams(window.location.search);
+        return keys.filter((key) => query.has(key));
+      }, [
+        'line',
+        'wrap',
+        'visibility',
+        'split',
+        'search',
+        'searchCase',
+        'searchRegex',
+        'searchInvert',
+      ]),
+    )
+    .toEqual([]);
+  expect(
+    await popup.evaluate(() => new URLSearchParams(window.location.search).get('file')),
+  ).toContain(path.basename(file));
+
+  await popup.close();
 });

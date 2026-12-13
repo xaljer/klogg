@@ -11,13 +11,15 @@
 import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
   import { colorLabelRanges } from '../lib/color-labels';
   import { escapeRegExp } from '../lib/regex-escape';
+  import { composeRowMarkup, type StyledRange, type TextRange } from '../lib/filtered-markup';
+  import { lineAnsiMode, type AnsiProcessing } from '../lib/ansi';
   import {
     type SelectionContextRequest,
     type SelectionPayload,
   } from '../lib/selection/payload';
   import { sortedIndexAtOrBefore, windowContains } from '../lib/selection/projection-window';
   import { toHtmlColor } from '../lib/highlighters';
-  import type { HighlightRule, LineData, QuickHighlighterDef } from '../lib/types';
+  import type { AnsiSegment, HighlightRule, LineData, QuickHighlighterDef } from '../lib/types';
   import { LineFlagEvent, LineFlagMark, LineFlagMatch } from '../lib/types';
   import { textCells } from '../lib/viewport-cells';
   import {
@@ -63,6 +65,9 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
   export let boldFont = false;
   export let lineHeight = DEFAULT_LINE_HEIGHT;
   export let showLineNumbers = true;
+  // The filtered view requests ANSI segments in the render mode, so its colours
+  // come from the same parser as the main view.
+  export let ansiProcessing: AnsiProcessing = 'renderColors';
   export let highlightWord = '';
   // Active highlight rules, applied here with the same ordering as the desktop
   // engine so both panes color a line the same way.
@@ -96,7 +101,7 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
 
   let total = 0;
   let loadedFrom = 0;
-  let rows: { num: number; text: string; flags: number }[] = [];
+  let rows: { num: number; text: string; segments: AnsiSegment[]; flags: number }[] = [];
   let allMarks: number[] = [];
   let loading = false;
   // The row this view paints as current. Unlike the pane's shared cursor it is
@@ -282,14 +287,6 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
   $: renderCount = Math.max(1, Math.ceil(viewportHeight / Math.max(1, rowHeight)) + 2);
   $: rendered = rows.slice(renderStart, renderStart + renderCount);
 
-  function escapeHtml(text: string): string {
-    return text
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
-  }
-
   // Recompiled whenever the rules change, not once per rendered row.
   $: compiledRules = compileRules(highlightRules);
 
@@ -304,19 +301,21 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
     if (span.back) {
       parts.push(`background:${span.back}`);
     }
-    return ` style="${parts.join(';')}"`;
+    return parts.join(';');
   }
 
   // Svelte only re-renders the rows when a value used in the markup changes, so
-  // the label state is passed in explicitly instead of being read from the
-  // component scope: colour labels must show up as soon as they are applied.
+  // the label and ANSI state is passed in explicitly instead of being read from
+  // the component scope: both must show up as soon as they change.
   function highlight(
     text: string,
+    segments: AnsiSegment[],
     word: string,
     slots: string[][],
     defs: QuickHighlighterDef[],
+    mode: AnsiProcessing,
   ): string {
-    const searchRanges: { start: number; end: number }[] = [];
+    const searchRanges: TextRange[] = [];
     if (pattern) {
       try {
         const source = regex ? pattern : escapeRegExp(pattern);
@@ -333,7 +332,7 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
       }
     }
 
-    const wordRanges: { start: number; end: number }[] = [];
+    const wordRanges: TextRange[] = [];
     const needle = word.trim();
     if (needle) {
       let from = 0;
@@ -347,55 +346,27 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
       }
     }
 
-    const ruleRanges = applyHighlightRules(text, compiledRules);
-    const labelRanges = colorLabelRanges(slots, text, defs.length);
+    const ruleRanges: StyledRange[] = applyHighlightRules(text, compiledRules).map((span) => ({
+      start: span.start,
+      end: span.end,
+      style: ruleStyle(span),
+    }));
+    const labelRanges: StyledRange[] = colorLabelRanges(slots, text, defs.length).map((range) => ({
+      start: range.start,
+      end: range.end,
+      style: labelStyle(defs, range.label),
+    }));
 
-    if (
-      searchRanges.length === 0 &&
-      wordRanges.length === 0 &&
-      ruleRanges.length === 0 &&
-      labelRanges.length === 0
-    ) {
-      return escapeHtml(text);
-    }
-
-    const boundaries = new Set<number>([0, text.length]);
-    for (const range of [...searchRanges, ...wordRanges, ...ruleRanges, ...labelRanges]) {
-      boundaries.add(range.start);
-      boundaries.add(range.end);
-    }
-    const sorted = [...boundaries].sort((left, right) => left - right);
-    let result = '';
-    for (let index = 0; index < sorted.length - 1; index++) {
-      const start = sorted[index];
-      const end = sorted[index + 1];
-      if (end <= start) {
-        continue;
-      }
-      const coveredByWord = wordRanges.some((range) => range.start < end && range.end > start);
-      const coveredByLabel = labelRanges.find((range) => range.start <= start && range.end >= end);
-      const coveredBySearch = searchRanges.some(
-        (range) => range.start < end && range.end > start,
-      );
-      const ruleSpan =
-        ruleRanges.find((range) => range.start <= start && range.end >= end) ?? null;
-      const content = escapeHtml(text.slice(start, end));
-      const style = ruleStyle(ruleSpan);
-      if (coveredByWord) {
-        result += `<span class="word-hit"${style}>${content}</span>`;
-      } else if (coveredByLabel) {
-        result += `<span class="color-label" style="${labelStyle(defs, coveredByLabel.label)}">${content}</span>`;
-      } else if (coveredBySearch) {
-        // The search match wins over highlight rules here, exactly like the
-        // engine's render order; the colours come from the shared CSS pair.
-        result += `<mark>${content}</mark>`;
-      } else if (ruleSpan) {
-        result += `<span${style}>${content}</span>`;
-      } else {
-        result += content;
-      }
-    }
-    return result;
+    return composeRowMarkup({
+      text,
+      segments,
+      wordRanges,
+      searchRanges,
+      ruleRanges,
+      labelRanges,
+      ansiColors: mode === 'renderColors',
+      rawControls: mode === 'none',
+    });
   }
 
   function labelStyle(defs: QuickHighlighterDef[], label: number): string {
@@ -565,6 +536,22 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
     return plan.seq !== model.state.seq || searchId !== requestSearchId;
   }
 
+  let requestedAnsi: AnsiProcessing | null = null;
+
+  // A settings change has to repaint the rows already on screen: re-read the
+  // loaded window in the new mode instead of waiting for the next scroll. The
+  // invalidate also drops a read that would land with the old mode.
+  async function reloadAnsiWindow(): Promise<void> {
+    requestedAnsi = ansiProcessing;
+    if (fileId === null || total <= 0) {
+      return;
+    }
+    const target = model.state.target;
+    model.invalidate();
+    sync();
+    await seekTo(target);
+  }
+
   /** Reads one planned window and hands it to the model; false when it is stale. */
   async function loadPlan(plan: ScrollPlan): Promise<boolean> {
     const { from, count } = plan.window;
@@ -575,6 +562,7 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
     }
     const requestSearchId = searchId;
     const scope = flagScope();
+    const ansi = lineAnsiMode(ansiProcessing);
     flagCache.sync(scope);
     readsInFlight += 1;
     loading = true;
@@ -584,13 +572,13 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
           ? (await api.call<{ lines: LineData[] }>('lines.getBatch', {
               fileId,
               lines: allMarks.slice(from, from + count),
-              ansi: 'strip',
+              ansi,
             })).lines
           : (await api.call<{ lines: LineData[] }>('search.filteredLines', {
               searchId,
               fromIndex: from,
               count,
-              ansi: 'strip',
+              ansi,
             })).lines;
       if (isStale(plan, requestSearchId)) {
         return false;
@@ -618,6 +606,7 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
       rows = lines.map((line) => ({
         num: line.num,
         text: line.text,
+        segments: line.segments ?? [],
         flags: flagCache.get(line.num),
       }));
       rowTextCache.setWindow(from, rows.map((row) => row.text));
@@ -1373,6 +1362,10 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
     };
   });
 
+  $: if (ansiProcessing !== requestedAnsi) {
+    void reloadAnsiWindow();
+  }
+
   $: {
     void fileId;
     void searchId;
@@ -1433,7 +1426,14 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
             {#if showLineNumbers}
               <span class="filtered-num">{row.num + 1}</span>
             {/if}
-            <span class="filtered-text">{@html highlight(row.text, highlightWord, quickWords, quickDefs)}</span>
+            <span class="filtered-text">{@html highlight(
+                row.text,
+                row.segments,
+                highlightWord,
+                quickWords,
+                quickDefs,
+                ansiProcessing,
+              )}</span>
           </div>
         {/each}
       {/if}

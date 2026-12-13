@@ -473,9 +473,9 @@ LineData convertLine( std::string line, LineNumber num, AnsiMode ansi )
     const klogg::Rgba defaultBg{ 0, 0, 0 };
 
     const auto apiColor = []( const klogg::Rgba& color ) {
-        const auto hex = color.toHex();
-        // API contract is "#rrggbb" (no alpha); toHex yields "#aarrggbb"
-        return hex.empty() ? "" : hex.substr( 3 );
+        // "#aarrggbb", the same convention as the viewport chunk colours. An
+        // invalid (transparent) colour is an empty string.
+        return color.toHex();
     };
 
     LineData data;

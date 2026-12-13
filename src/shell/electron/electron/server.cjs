@@ -33,7 +33,13 @@ function redactServerArgs(args) {
   return args.map((arg, index) => (args[index - 1] === '--token' ? '<redacted>' : arg));
 }
 
-function buildServerArgs({ webRoot, listenAddress = '127.0.0.1', port = 0, token = '' }) {
+function buildServerArgs({
+  webRoot,
+  listenAddress = '127.0.0.1',
+  port = 0,
+  token = '',
+  tempDir = '',
+}) {
   const args = [
     '--port',
     String(port),
@@ -42,6 +48,9 @@ function buildServerArgs({ webRoot, listenAddress = '127.0.0.1', port = 0, token
   ];
   if (token) {
     args.push('--token', String(token));
+  }
+  if (tempDir) {
+    args.push('--temp-dir', String(tempDir));
   }
   args.push('--web-root', String(webRoot));
   return args;

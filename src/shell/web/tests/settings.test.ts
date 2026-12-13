@@ -132,6 +132,40 @@ test('settings keep any registered theme and reject unknown ones', () => {
   assert.equal(loadSettings().theme, 'mocha');
 });
 
+test('ansi processing keeps every known mode and survives a reload', () => {
+  assert.equal(defaultSettings().ansiProcessing, 'renderColors');
+  for (const mode of ['none', 'strip', 'renderColors'] as const) {
+    localStorage.setItem(KEY, JSON.stringify({ ansiProcessing: mode }));
+    assert.equal(loadSettings().ansiProcessing, mode);
+  }
+  saveSettings({ ...defaultSettings(), ansiProcessing: 'none' });
+  assert.equal(loadSettings().ansiProcessing, 'none');
+});
+
+test('profiles written before the ansi setting keep rendered colours', () => {
+  localStorage.setItem(
+    KEY,
+    JSON.stringify({
+      settingsVersion: 1,
+      fontSize: 15,
+      shortcuts: { mark: ['M', 'F2'] },
+    }),
+  );
+  const settings = loadSettings();
+  assert.equal(settings.ansiProcessing, 'renderColors');
+  // The rest of an old profile still loads: the new field is additive.
+  assert.equal(settings.fontSize, 15);
+  assert.deepEqual(settings.shortcuts.mark, ['M', 'F2']);
+  assert.deepEqual(settings.shortcuts.nextMatch, ['N', 'F3']);
+});
+
+test('an invalid ansi mode falls back to rendered colours', () => {
+  for (const value of ['colourful', 'raw', '', null, 3]) {
+    localStorage.setItem(KEY, JSON.stringify({ ansiProcessing: value }));
+    assert.equal(loadSettings().ansiProcessing, 'renderColors');
+  }
+});
+
 test('settings round-trip through saveSettings', () => {
   const settings: WebSettings = {
     ...defaultSettings(),

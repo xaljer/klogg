@@ -58,9 +58,11 @@
   import { addMarksChunked, copyLinesWithColorChunked, removeMarksChunked } from '../lib/bulk';
   import { writeRichText } from '../lib/clipboard';
   import type { RecorderCommand, ShortcutMap } from '../lib/settings';
+  import { renderAnsiOption, type AnsiProcessing } from '../lib/ansi';
   import { DEFAULT_LINE_HEIGHT } from '../lib/typography';
   import { clampFirst, maxFirst } from '../lib/scroll-model';
   import type { ThemeDefinition } from '../lib/theme';
+  import type { ViewHandoffState } from '../lib/view-handoff';
   import {
     computeSelectionTimeDelta,
     type SelectionLines,
@@ -80,6 +82,7 @@
   export let api: ApiClient;
   export let path = '';
   export let restoreState: Record<string, any> | null = null;
+  export let initialView: ViewHandoffState | null = null;
   export let defaultWrap = false;
   export let defaultFollow = false;
   export let theme: ThemeDefinition;
@@ -92,6 +95,7 @@
   export let lineHeight = DEFAULT_LINE_HEIGHT;
   export let showMainLineNumbers = true;
   export let showFilteredLineNumbers = true;
+  export let ansiProcessing: AnsiProcessing = 'renderColors';
   export let recorderCommands: RecorderCommand[] = [];
   export let recorderBindings: Record<string, string> = {};
   export let initialRecorderCommand = '';
@@ -852,6 +856,42 @@
     }
   }
 
+  // Mirrors the desktop handoff: put the view where the source window was and
+  // fill the pattern fields. The search stays idle until the user runs it,
+  // exactly like CrawlerWidget::setSearchText().
+  function applyInitialView(view: ViewHandoffState): void {
+    if (view.line !== undefined) {
+      // The desktop handoff disables follow when it restores the top line, so
+      // the new window's follow default cannot pull the view away from it.
+      follow = false;
+      firstLine = clampFirst(view.line, totalLines, rows);
+    }
+    if (view.wrap !== undefined) {
+      wrap = view.wrap;
+    }
+    if (view.visibility !== undefined) {
+      visibility = view.visibility;
+    }
+    if (view.split !== undefined) {
+      mainPercent = clamp(view.split, 0, 100);
+    }
+    if (view.search !== undefined) {
+      // Only the text field can take a handed over pattern; the chip conditions
+      // stay in the source window.
+      chipMode = false;
+      searchPattern = view.search;
+    }
+    if (view.searchCase !== undefined) {
+      searchCase = view.searchCase;
+    }
+    if (view.searchRegex !== undefined) {
+      searchRegex = view.searchRegex;
+    }
+    if (view.searchInvert !== undefined) {
+      searchInvert = view.searchInvert;
+    }
+  }
+
   async function openFile(targetPath: string): Promise<void> {
     const trimmed = targetPath.trim();
     if (!trimmed || busy) {
@@ -921,6 +961,10 @@
       stopRequested = false;
       if (restoreState) {
         await applyRestoreState(restoreState);
+      }
+      if (initialView) {
+        applyInitialView(initialView);
+        initialView = null;
       }
       if (follow) {
         scrollToBottom();
@@ -1628,7 +1672,7 @@
       return;
     }
     const options: Record<string, unknown> = {
-      ansiProcessing: 'renderColors',
+      ansiProcessing: renderAnsiOption(ansiProcessing),
       palette: {
         text: theme.palette.text,
         base: theme.palette.base,
@@ -2568,6 +2612,11 @@
     };
   }
 
+  /** Splitter share, kept out of the session snapshot for the view handoff. */
+  export function getSplitPercent(): number {
+    return mainPercent;
+  }
+
   export function nextMatch(): void {
     void stepMatch(1);
   }
@@ -2713,6 +2762,7 @@
             showLineNumbers={showMainLineNumbers}
             maxLineLength={fileInfo?.maxLineLength ?? 0}
             {frameRevision}
+            {ansiProcessing}
             {currentLine}
             {quickWords}
             highlightWord={highlightedWord}
@@ -2832,6 +2882,7 @@
           {lineHeight}
           showLineNumbers={showFilteredLineNumbers}
           highlightWord={highlightedWord}
+          {ansiProcessing}
           {highlightRules}
           {quickDefs}
           {quickWords}

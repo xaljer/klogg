@@ -359,6 +359,7 @@ function trayTemplate() {
   const serverModeLabel = isZh ? '服务器模式' : 'Server Mode';
   const copyAddressLabel = isZh ? '复制服务器地址' : 'Copy Server Address';
   const showAddressLabel = isZh ? '显示服务器地址…' : 'Show Server Address…';
+  const tempDirLabel = isZh ? '临时文件目录…' : 'Temporary folder…';
   const openSettingsLabel = isZh ? '打开服务器设置文件' : 'Open Server Settings File';
   const restartLabel = isZh ? '重启服务器' : 'Restart Server';
 
@@ -378,6 +379,7 @@ function trayTemplate() {
     },
     { label: copyAddressLabel, click: () => copyServerAddress() },
     { label: showAddressLabel, click: () => showServerAddress() },
+    { label: tempDirLabel, enabled: !restarting, click: () => void chooseTempDirectory() },
     { label: openSettingsLabel, click: () => void shell.openPath(settingsPath) },
     { label: restartLabel, enabled: !restarting, click: () => void restartServer() },
     { type: 'separator' },
@@ -447,6 +449,54 @@ async function showServerAddress() {
   });
 }
 
+async function chooseTempDirectory() {
+  if (restarting) {
+    return;
+  }
+  const options = {
+    title: text('Choose temporary folder', '选择临时文件目录'),
+    defaultPath: settings.tempDir || app.getPath('temp'),
+    properties: ['openDirectory', 'createDirectory'],
+  };
+
+  let result;
+  try {
+    const win = BrowserWindow.getFocusedWindow();
+    result = win
+      ? await dialog.showOpenDialog(win, options)
+      : await dialog.showOpenDialog(options);
+  } catch (error) {
+    dialog.showErrorBox(
+      text('Cannot choose temporary folder', '无法选择临时文件目录'),
+      error instanceof Error ? error.message : String(error),
+    );
+    return;
+  }
+  if (result.canceled || result.filePaths.length === 0) {
+    return;
+  }
+
+  const chosen = result.filePaths[0];
+  if (chosen === settings.tempDir) {
+    return;
+  }
+
+  const previous = settings.tempDir;
+  settings.tempDir = chosen;
+  try {
+    saveDesktopSettings(settingsPath, settings);
+  } catch (error) {
+    settings.tempDir = previous;
+    dialog.showErrorBox(
+      text('Cannot save temporary folder', '无法保存临时文件目录'),
+      error instanceof Error ? error.message : String(error),
+    );
+    return;
+  }
+
+  await restartServer();
+}
+
 function verifyResources() {
   const webIndex = path.join(resources.webRoot, 'index.html');
   if (!fs.existsSync(resources.serverPath)) {
@@ -473,11 +523,13 @@ async function startServer() {
         listenAddress: settings.listenAddress,
         port: settings.port,
         token: settings.token,
+        tempDir: settings.tempDir,
       }
     : {
         listenAddress: '127.0.0.1',
         port: 0,
         token: '',
+        tempDir: settings.tempDir,
       };
 
   serverUrl = await serverManager.start(options);

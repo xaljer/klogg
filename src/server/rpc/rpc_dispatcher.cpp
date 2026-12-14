@@ -1038,6 +1038,29 @@ RpcResponse RpcDispatcher::dispatch( const std::string& method, const std::strin
             return result ? ok( toJson( *result ) ) : fail( result.error() );
         }
 
+        if ( method == "render.lines" ) {
+            const auto lines = requestedLines( params, options_.maxLinesPerRequest );
+            const auto truncated = params.at( "lines" ).size() > lines.size();
+            const auto result = session_.renderLines( fileId( params ), optionalSearchId( params ),
+                                                      lines, parseViewportOptions( params ) );
+            if ( !result ) {
+                return fail( result.error() );
+            }
+            auto payload = toJson( *result );
+            payload[ "truncated" ] = truncated;
+            return ok( std::move( payload ) );
+        }
+
+        if ( method == "render.filteredLines" ) {
+            const auto fromIndex = params.value( "fromIndex", uint64_t{ 0 } );
+            const auto count = std::min<uint64_t>(
+                params.value( "count", uint64_t{ 0 } ), options_.maxLinesPerRequest );
+            const auto result = session_.renderFilteredLines(
+                searchId( params ), fromIndex, static_cast<uint32_t>( count ),
+                parseViewportOptions( params ) );
+            return result ? ok( toJson( *result ) ) : fail( result.error() );
+        }
+
         if ( method == "render.linesHtml" ) {
             const auto lines = requestedLines( params, options_.maxLinesPerRequest );
             const auto truncated = params.at( "lines" ).size() > lines.size();
@@ -1125,6 +1148,27 @@ RpcResponse RpcDispatcher::dispatch( const std::string& method, const std::strin
                     std::min<uint64_t>( count, std::numeric_limits<uint32_t>::max() ) ) );
             return result ? ok( { { "lines", lineNumbersToJson( *result ) } } )
                           : fail( result.error() );
+        }
+
+        if ( method == "search.filteredSamples" ) {
+            const auto& source = params.at( "indices" );
+            const auto count = std::min( source.size(), options_.maxLinesPerRequest );
+            std::vector<uint64_t> indices;
+            indices.reserve( count );
+            for ( std::size_t i = 0; i < count; ++i ) {
+                indices.push_back( source[ i ].get<uint64_t>() );
+            }
+            const auto result = session_.filteredSamples( searchId( params ), indices );
+            if ( !result ) {
+                return fail( result.error() );
+            }
+            json samples = json::array();
+            for ( const auto& sample : *result ) {
+                samples.push_back( { { "index", sample.index },
+                                     { "line", sample.line.get() },
+                                     { "flags", sample.flags } } );
+            }
+            return ok( { { "samples", std::move( samples ) } } );
         }
 
         if ( method == "search.setVisibility" ) {

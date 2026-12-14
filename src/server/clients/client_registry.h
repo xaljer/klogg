@@ -45,6 +45,13 @@ struct ClientInfo {
     // somebody else's reference.
     std::map<api::FileId, int> files;
     std::int64_t lastActiveMs = 0;
+    // Whether an event stream is currently attached. A stream that comes and
+    // goes (tab hidden, flaky socket) must not take the client's files with it;
+    // only an explicit disconnect or the idle reaper releases them.
+    bool streamAttached = false;
+    // A client that has subscribed at least once is a browser-like caller: if
+    // its stream never comes back it is the one the reaper may collect.
+    bool streamSeen = false;
 };
 
 // What a dropped client releases: its searches to cancel and one close per
@@ -54,8 +61,15 @@ struct ClientResources {
     std::vector<api::FileId> files;
 };
 
+struct ReapedClient {
+    std::string id;
+    ClientResources resources;
+};
+
 class ClientRegistry {
 public:
+    static std::int64_t nowMs();
+
     std::shared_ptr<ClientInfo> create( std::string name, std::string role );
     std::shared_ptr<ClientInfo> find( const std::string& id ) const;
     // Returns the existing client or creates a new one. An unknown non-empty id
@@ -67,6 +81,10 @@ public:
     // Removes the client and returns what must be released on the Session.
     ClientResources remove( const std::string& id );
 
+    // Clients whose event stream is gone and that stayed idle for `idleMs`.
+    // HTTP-only clients (never subscribed) are left alone.
+    std::vector<ReapedClient> reapIdle( std::int64_t idleMs );
+
     void addSearch( const std::string& id, api::SearchId searchId );
     void removeSearch( const std::string& id, api::SearchId searchId );
     bool ownsSearch( const std::string& id, api::SearchId searchId ) const;
@@ -75,11 +93,13 @@ public:
     void removeFile( const std::string& id, api::FileId fileId );
     bool ownsFile( const std::string& id, api::FileId fileId ) const;
 
+    void setStreamAttached( const std::string& id, bool attached );
+
     void touch( const std::string& id );
 
 private:
     static std::vector<std::string> capabilitiesFor( const std::string& role );
-    static std::int64_t nowMs();
+    static ClientResources resourcesOf( const ClientInfo& info );
 
     mutable std::mutex mutex_;
     std::map<std::string, std::shared_ptr<ClientInfo>> clients_;

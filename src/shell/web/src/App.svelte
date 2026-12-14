@@ -18,6 +18,7 @@
   import { clearNotices, describeError, noticeSnapshot, notify, setNoticeDebug } from './lib/notice';
   import { isFavorite, loadFavorites, removeFavorite, toggleFavorite } from './lib/favorites';
   import { checkLocalOpen } from './lib/open-guard';
+  import { pathKey } from './lib/path-key';
   import { loadSession, saveSession } from './lib/session';
   import { loadTabNames, setTabName } from './lib/tab-names';
   import { reorderTabList } from './lib/tab-order';
@@ -80,8 +81,11 @@
     pinned: boolean;
   }
 
-  const authToken = new URLSearchParams(window.location.search).get('token') ?? '';
-  const api = new ApiClient(authToken);
+  // The Electron shell hands the token to the page through its preload bridge
+  // (the window URL carries none); a browser gets it from the query string.
+  const urlToken = new URLSearchParams(window.location.search).get('token') ?? '';
+  let authToken = urlToken;
+  const api = new ApiClient();
   const desktop = desktopBridge();
 
   let clientInfo: ClientInfo | null = null;
@@ -167,7 +171,6 @@
     },
   };
   let highlightStore: HighlighterStore = loadHighlighterStore();
-  $: highlightRules = activeRules(highlightStore);
   let quickDefs: QuickHighlighterDef[] = loadQuickDefs();
   let recentFiles = loadRecent(settings.recentLimit);
   let favorites = loadFavorites();
@@ -193,8 +196,7 @@
   }
 
   function normPath(path: string): string {
-    const text = path.trim().replace(/\//g, '\\').replace(/\\+$/, '');
-    return text.toLowerCase();
+    return pathKey(path);
   }
 
   function displayName(path: string): string {
@@ -815,9 +817,81 @@
   }
 
   function handleEvent(event: ServerEvent): void {
+    // The server is the authority on this page's identity. A new id means every
+    // fileId and searchId in this page belongs to a client that no longer
+    // exists; the session was replaced (idle reaper, server restart), so the
+    // open tabs cannot be repaired one by one.
+    if (event.event === 'client.hello') {
+      onClientHello(event.payload);
+      return;
+    }
     for (const tab of tabs) {
       tab.pane?.handleEvent?.(event);
     }
+  }
+
+  const RECOVERY_FLAG = 'klogg.web.clientRecovered';
+  // Identifies the server process. A different boot id means every file and
+  // search id this page holds now names something else (or nothing), even when
+  // the id happens to repeat.
+  let serverBootId = '';
+
+  function onClientHello(payload: unknown): void {
+    const hello = (payload ?? {}) as { clientId?: string; serverBootId?: string };
+    const id = hello.clientId;
+    const bootId = typeof hello.serverBootId === 'string' ? hello.serverBootId : '';
+    const bootChanged = !!bootId && !!serverBootId && bootId !== serverBootId;
+    if (bootId) {
+      serverBootId = bootId;
+    }
+    if (!id) {
+      return;
+    }
+    if (!api.clientId) {
+      api.adoptClientId(id);
+      return;
+    }
+    if (id === api.clientId && !bootChanged) {
+      // A normal (re)connect with the id we already hold: nothing was lost.
+      try {
+        sessionStorage.removeItem(RECOVERY_FLAG);
+      } catch {
+        // storage disabled
+      }
+      return;
+    }
+
+    const hadOpenTabs = tabs.length > 0;
+    api.adoptClientId(id);
+    if (!hadOpenTabs) {
+      return;
+    }
+    recoverFromReplacedClient();
+  }
+
+  function recoverFromReplacedClient(): void {
+    try {
+      if (sessionStorage.getItem(RECOVERY_FLAG)) {
+        // The previous reload did not help; keep the page rather than loop.
+        return;
+      }
+      sessionStorage.setItem(RECOVERY_FLAG, '1');
+    } catch {
+      return;
+    }
+    notify.warning('app.sessionReload');
+    window.setTimeout(() => window.location.reload(), 500);
+  }
+
+  // A page that unloads releases its server-side files and searches right away
+  // instead of waiting for the idle reaper. bfcache restores keep their state,
+  // so only a real unload disconnects.
+  function onPageHide(event: PageTransitionEvent): void {
+    if (event.persisted) {
+      return;
+    }
+    persistSession();
+    api.disconnect();
   }
 
   function onGlobalKeyDown(event: KeyboardEvent): void {
@@ -1042,6 +1116,17 @@
     window.addEventListener('keydown', onGlobalKeyDown, true);
     window.addEventListener('paste', onGlobalPaste, true);
     try {
+      if (desktop?.readToken) {
+        try {
+          const token = await desktop.readToken();
+          if (token) {
+            authToken = token;
+          }
+        } catch {
+          // Fall back to the URL token (a plain browser has none either).
+        }
+      }
+      api.setToken(authToken);
       clientInfo = await api.connect('web', 'human');
       connection = 'online';
       api
@@ -1070,21 +1155,42 @@
       }
 
       const requested = new URLSearchParams(window.location.search).get('file');
-      if (requested) {
-        // View state from the window that opened this one: applied once by
-        // the pane, then removed so a reload does not restore a stale view.
-        const initialView = readViewHandoff(window.location.search);
-        openPath(requested, null, undefined, true, false, initialView);
-        stripViewHandoffFromAddressBar();
-      } else if (!restoreTabs()) {
+      // View state from the window that opened this one: applied once by the
+      // pane, then removed so a reload does not restore a stale view.
+      const initialView = readViewHandoff(window.location.search);
+      const session = loadSession();
+      const savedForRequested =
+        requested === null
+          ? null
+          : (session?.tabs.find((item) => normPath(item.path) === normPath(requested)) ?? null);
+      // A reload (server restart, replaced client, a refreshed browser tab) keeps
+      // the active file in the URL. When the saved session holds that file,
+      // restoring the whole window brings back its tabs, search and scroll
+      // position instead of reopening a bare file from the URL; a handed-over
+      // view still wins over the saved one.
+      const restored = !initialView && savedForRequested !== null ? restoreTabs() : false;
+      if (!restored && requested) {
+        openPath(
+          requested,
+          savedForRequested?.state ?? null,
+          undefined,
+          true,
+          false,
+          initialView,
+        );
+      } else if (!restored) {
         const initial = lastPath();
         if (initial) {
           openPath(initial);
         }
       }
+      if (initialView || requested) {
+        stripViewHandoffFromAddressBar();
+      }
 
       sessionTimer = window.setInterval(persistSession, 2000);
       window.addEventListener('beforeunload', persistSession);
+      window.addEventListener('pagehide', onPageHide);
     } catch (error) {
       connection = 'closed';
       notify.error('app.connectFailed', { reason: describeError(error) });
@@ -1097,6 +1203,7 @@
       window.clearInterval(sessionTimer);
     }
     window.removeEventListener('beforeunload', persistSession);
+    window.removeEventListener('pagehide', onPageHide);
     window.removeEventListener('keydown', onGlobalKeyDown, true);
     window.removeEventListener('paste', onGlobalPaste, true);
     disarmClipboardPaste(false);
@@ -1182,6 +1289,7 @@
         <CrawlerPane
           bind:this={tab.pane}
           {api}
+          active={tab.id === activeId}
           path={tab.path}
           restoreState={tab.restoreState ?? null}
           initialView={tab.initialView ?? null}
@@ -1205,7 +1313,6 @@
           defaultLiveSearch={settings.liveSearch}
           recorderCommands={recorderCommands}
           recorderBindings={recorderBindings}
-          {highlightRules}
           initialRecorderCommand={tab.recorderCommand ?? ''}
           on:bindRecorder={(event) => void saveRecorderBinding(event.detail.path, event.detail.name)}
           on:manageRecorder={() => openSettings('recorder')}

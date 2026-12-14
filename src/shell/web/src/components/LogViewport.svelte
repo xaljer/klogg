@@ -1,12 +1,13 @@
 <script lang="ts">
   import { createEventDispatcher, onMount, tick } from 'svelte';
   import { t } from '../lib/i18n';
-  import { notify } from '../lib/notice';
+  import { describeError, notify } from '../lib/notice';
   import { Terminal } from '@xterm/xterm';
   import { FitAddon } from '@xterm/addon-fit';
   import '@xterm/xterm/css/xterm.css';
 
   import type { ApiClient } from '../lib/api';
+  import { ApiError } from '../lib/api';
   import { RowSelectionController } from '../lib/selection/selection-controller';
   import type { SelectionSurface } from '../lib/selection/selection-surface';
   import {
@@ -36,8 +37,16 @@ import { viewportWindow } from '../lib/viewport-fetch';
     utf16IndexAtCell,
     type VisualRow,
   } from '../lib/viewport-cells';
+  import {
+    anchorAtCell,
+    selectionRange,
+    type SourceAnchor,
+  } from '../lib/selection/line-anchor';
 
   export let api: ApiClient;
+  // Only the visible pane fetches frames: a hidden tab keeps its state and its
+  // cached frame, and refits when it becomes visible again.
+  export let active = true;
   export let fileId: number | null = null;
   export let totalLines = 0;
   export let firstLine = 0;
@@ -126,6 +135,11 @@ import { viewportWindow } from '../lib/viewport-fetch';
   let disposed = false;
 
   let liveRenderTimer = 0;
+  let renderRetryTimer = 0;
+  let lastRenderErrorKey = '';
+  // True while a pointer button is down in the view: a drag selection is being
+  // built by xterm, and replacing it mid-drag would cut the drag short.
+  let pointerDownInView = false;
   let renderCostMs = 0;
   // The raw window of the last successful fetch: a splitter drag only changes
   // the height, so it can be laid out again without a request.
@@ -140,7 +154,68 @@ import { viewportWindow } from '../lib/viewport-fetch';
   // cover must not be requested again on every pointer move.
   let dragFetchKey = '';
 
+  // A frame that failed leaves the previous one on screen. Retry only what a
+  // retry can heal; a missing file, a cancelled search or a bad token waits for
+  // the next state change instead of hammering the server.
+  const HARD_RENDER_ERRORS = new Set([
+    'FileNotFound',
+    'FileNotOpen',
+    'InvalidFileId',
+    'InvalidSearchId',
+    'SearchCancelled',
+    'Unauthorized',
+    'Forbidden',
+  ]);
+
+  function handleRenderError(error: unknown): void {
+    const code = error instanceof ApiError ? error.code : 'Unknown';
+    if (code === lastRenderErrorKey) {
+      if (!HARD_RENDER_ERRORS.has(code)) {
+        scheduleRenderRetry();
+      }
+      return;
+    }
+    lastRenderErrorKey = code;
+    if (HARD_RENDER_ERRORS.has(code)) {
+      notify.error('logView.renderFailed', { reason: describeError(error) });
+      return;
+    }
+    notify.warning('logView.renderFailed', { reason: describeError(error) });
+    scheduleRenderRetry();
+  }
+
+  function scheduleRenderRetry(): void {
+    if (renderRetryTimer !== 0 || disposed) {
+      return;
+    }
+    renderRetryTimer = window.setTimeout(() => {
+      renderRetryTimer = 0;
+      if (!disposed && active) {
+        scheduleRender(true);
+      }
+    }, 500);
+  }
+
+  function captureNativeSelection(): { start: SourceAnchor; end: SourceAnchor } | null {
+    if (pointerDownInView) {
+      return null;
+    }
+    if (!term || !term.hasSelection() || selection?.currentRange) {
+      return null;
+    }
+    const position = term.getSelectionPosition();
+    if (!position) {
+      return null;
+    }
+    const start = anchorAtCell(rowMap, position.start.y, position.start.x);
+    const end = anchorAtCell(rowMap, position.end.y, position.end.x);
+    return start && end ? { start, end } : null;
+  }
+
   function scheduleLiveRender(): void {
+    if (!active) {
+      return;
+    }
     if (liveRenderTimer) {
       return;
     }
@@ -159,7 +234,7 @@ import { viewportWindow } from '../lib/viewport-fetch';
   }
 
   function scheduleRender(immediate = false) {
-    if (!term || fileId === null || disposed) {
+    if (!term || fileId === null || disposed || !active) {
       return;
     }
     if (dragging) {
@@ -1135,6 +1210,9 @@ import { viewportWindow } from '../lib/viewport-fetch';
     const base = viewportWindow(cols, termRows, wrap);
     const visibleLines = override?.visibleLines ?? base.visibleLines;
     const visibleColumns = override?.visibleColumns ?? base.visibleColumns;
+    // The answer describes the line this request asked for, not whatever the
+    // user scrolled to while it was in flight.
+    const requestedFirstLine = firstLine;
     const seq = ++requestSeq;
     const renderStartedAt = performance.now();
     setLoading(true);
@@ -1172,7 +1250,7 @@ import { viewportWindow } from '../lib/viewport-fetch';
       const result = await api.renderViewport(
         fileId,
         searchId,
-        firstLine,
+        requestedFirstLine,
         visibleLines,
         options,
       );
@@ -1180,7 +1258,7 @@ import { viewportWindow } from '../lib/viewport-fetch';
         return null;
       }
       return {
-        frame: { lines: result.lines, firstLine, cols, wrap, hOffset },
+        frame: { lines: result.lines, firstLine: requestedFirstLine, cols, wrap, hOffset },
         startedAt: renderStartedAt,
       };
     } catch (error) {
@@ -1190,7 +1268,7 @@ import { viewportWindow } from '../lib/viewport-fetch';
       const sampleMs = performance.now() - renderStartedAt;
       renderCostMs = renderCostMs > 0 ? renderCostMs * 0.7 + sampleMs * 0.3 : sampleMs;
       setLoading(false);
-      notify.internal(error, 'render.viewport');
+      handleRenderError(error);
       return null;
     }
   }
@@ -1204,8 +1282,14 @@ import { viewportWindow } from '../lib/viewport-fetch';
     if (!term) {
       return;
     }
+    const terminal = term;
+    // A native cell selection is anchored to the log lines it shows, not to the
+    // cells they occupied: remember its source endpoints before the frame is
+    // replaced and re-apply them to the rows that replace it.
+    const nativeAnchors = captureNativeSelection();
     const visible = rows.slice(0, termRows);
     rowMap = visible;
+    lastRenderErrorKey = '';
     for (const row of visible) {
       lineTextCache.set(row.line.lineNumber, row.line.text);
     }
@@ -1231,11 +1315,25 @@ import { viewportWindow } from '../lib/viewport-fetch';
       });
       // A drag that is auto-scrolling grows to the row the scroll revealed;
       // otherwise the row range is re-applied to the frame that was just
-      // written. A native column selection has no row range and is left alone.
+      // written. A native column selection is restored by its source lines.
       selection?.handleSurfaceFrame();
       const rowRange = selection?.currentRange;
       if (rowRange) {
         applyRowRange(rowRange);
+      } else if (nativeAnchors) {
+        const restored = selectionRange(
+          rowMap,
+          terminal.cols,
+          nativeAnchors.start,
+          nativeAnchors.end,
+        );
+        if (restored) {
+          terminal.select(restored.column, restored.row, restored.length);
+        } else {
+          // The selected lines scrolled out of the frame.
+          terminal.clearSelection();
+        }
+        updateSelection();
       } else {
         updateSelection();
       }
@@ -1449,6 +1547,19 @@ import { viewportWindow } from '../lib/viewport-fetch';
     host.addEventListener('contextmenu', onContextMenu);
     gutterEl?.addEventListener('click', onGutterClick);
 
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (host && target instanceof Node && host.contains(target)) {
+        pointerDownInView = true;
+      }
+    };
+    const onPointerUp = () => {
+      pointerDownInView = false;
+    };
+    window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('pointerup', onPointerUp, true);
+    window.addEventListener('pointercancel', onPointerUp, true);
+
     resizeObserver = new ResizeObserver(() => {
       if (hostSizeKey() === lastHostSize) {
         return;
@@ -1500,6 +1611,10 @@ import { viewportWindow } from '../lib/viewport-fetch';
         window.clearTimeout(liveRenderTimer);
         liveRenderTimer = 0;
       }
+      if (renderRetryTimer) {
+        window.clearTimeout(renderRetryTimer);
+        renderRetryTimer = 0;
+      }
       if (loadingTimer) {
         window.clearTimeout(loadingTimer);
         loadingTimer = 0;
@@ -1509,6 +1624,9 @@ import { viewportWindow } from '../lib/viewport-fetch';
       host.removeEventListener('keydown', onKeyDown, true);
       host.removeEventListener('contextmenu', onContextMenu);
       gutterEl?.removeEventListener('click', onGutterClick);
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('pointerup', onPointerUp, true);
+      window.removeEventListener('pointercancel', onPointerUp, true);
       term?.dispose();
       term = null;
       delete (window as any).__kloggViewport;
@@ -1588,6 +1706,17 @@ import { viewportWindow } from '../lib/viewport-fetch';
     void ansiProcessing;
     void palette;
     scheduleRender();
+  }
+
+  // A pane that becomes visible was not measured while it was hidden: refit the
+  // grid to its real size and paint one frame, then let the normal reactive
+  // path take over again.
+  $: if (term && active) {
+    void tick().then(() => {
+      if (term && active && !disposed) {
+        fitTerminal();
+      }
+    });
   }
 
   $: if (term && fileId !== null) {

@@ -10,6 +10,11 @@ export interface DesktopBridge {
   revealItem(path: string): Promise<void>;
   /** Reads the system clipboard through the main process (no page permission). */
   readClipboard?(): Promise<string>;
+  /**
+   * The server token, handed over by the main process so it never has to sit in
+   * the window URL (address bar, history, crash reports).
+   */
+  readToken?(): Promise<string>;
 }
 
 export function desktopBridge(): DesktopBridge | null {

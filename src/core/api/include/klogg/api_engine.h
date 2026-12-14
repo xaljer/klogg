@@ -51,6 +51,15 @@ struct LineData {
     std::vector<AnsiSegment> segments; // empty = no ANSI
 };
 
+// One sampled row of a search's projection: its result index, the source line
+// it shows and the gutter flags of that line. Consumers that draw a density
+// strip need no text, so one call answers a whole sample set.
+struct FilteredSample {
+    uint64_t index = 0;
+    LineNumber line;
+    uint8_t flags = 0;
+};
+
 struct FileInfo {
     FileId id;
     std::string path;

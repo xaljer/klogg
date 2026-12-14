@@ -255,6 +255,8 @@ public:
                                                     AnsiMode ansi ) const;
     Result<std::vector<LineNumber>> filteredLineNumbers( SearchId id, uint64_t fromIndex,
                                                          uint32_t count ) const;
+    Result<std::vector<FilteredSample>> filteredSamples( SearchId id,
+                                                         const std::vector<uint64_t>& indices ) const;
     Result<LinesCount> getFilteredLineCount( SearchId id ) const;
     Result<std::optional<uint64_t>> filteredLineIndex( SearchId id, LineNumber line ) const;
     Result<std::optional<uint64_t>> filteredLineIndexAtOrBefore( SearchId id,
@@ -270,6 +272,11 @@ public:
     Result<ViewportResult> renderViewport( FileId id, std::optional<SearchId> searchId,
                                            LineNumber firstLine, LinesCount visibleLines,
                                            const ViewportOptions& options ) const;
+    Result<ViewportResult> renderLines( FileId id, std::optional<SearchId> searchId,
+                                        const std::vector<LineNumber>& lines,
+                                        const ViewportOptions& options ) const;
+    Result<ViewportResult> renderFilteredLines( SearchId id, uint64_t fromIndex, uint32_t count,
+                                                const ViewportOptions& options ) const;
     Result<RenderedHtml> renderLinesHtml( FileId id, std::optional<SearchId> searchId,
                                           const std::vector<LineNumber>& lines,
                                           const HtmlRenderOptions& options ) const;

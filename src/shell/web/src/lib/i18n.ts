@@ -1,4 +1,4 @@
-﻿import { derived, get, writable } from 'svelte/store';
+import { derived, get, writable } from 'svelte/store';
 
 export type Locale = 'zh-CN' | 'en';
 export type LanguageSetting = 'auto' | Locale;
@@ -30,6 +30,7 @@ const zh: Record<string, string> = {
   'app.settingsSaveFailed': '设置保存失败：{reason}',
   'app.openDialogFailed': '无法打开文件对话框：{reason}',
   'app.connectFailed': '无法连接到服务：{reason}',
+  'app.sessionReload': '与服务端的会话已失效，正在重新加载并恢复标签页',
   'notice.internal': '内部错误',
   'app.clipboardFailed': '无法读取剪贴板：{reason}；可聚焦日志区域后按 Ctrl+V',
   'app.tab.close': '关闭标签页',
@@ -147,11 +148,13 @@ const zh: Record<string, string> = {
   'filter.noMarks': '没有标记。',
   'filter.noSearch': '运行搜索后，匹配、标记和事件会显示在这里。',
   'filter.noMatches': '没有匹配。',
+  'filter.searching': '搜索中…',
   'filter.lineTitle': '第 {line} 行',
   'filter.results': '搜索结果',
 
   'logView.aria': '日志视图',
   'logView.loading': '加载中…',
+  'logView.renderFailed': '渲染失败：{reason}',
   'logView.column': '列',
 
   'minimap.seek': '概览：点击或拖动跳转，方向键微调',
@@ -364,6 +367,7 @@ const zh: Record<string, string> = {
   'crawler.markFailed': '标记失败：{reason}',
   'crawler.markNavFailed': '跳转到标记失败：{reason}',
   'crawler.searchFailed': '搜索失败：{reason}',
+  'crawler.searchLost': '搜索结果已失效（服务端已重启或会话已过期），请重新搜索',
   'crawler.invalidPatternReason': '无效的搜索模式：{reason}',
   'crawler.tooLongLines': '部分行过长，未完整索引',
   'crawler.colorLabelApplied': '{label}：{word}',
@@ -439,6 +443,7 @@ const en: Record<string, string> = {
   'app.settingsSaveFailed': 'Saving the settings failed: {reason}',
   'app.openDialogFailed': 'The file dialog could not be opened: {reason}',
   'app.connectFailed': 'Could not connect to the server: {reason}',
+  'app.sessionReload': 'The session with the server was replaced. Reloading and restoring the tabs',
   'notice.internal': 'Internal error',
   'app.clipboardFailed': 'Cannot read the clipboard: {reason}. Focus the log view and press Ctrl+V',
   'app.tab.close': 'Close tab',
@@ -556,11 +561,13 @@ const en: Record<string, string> = {
   'filter.noMarks': 'No marks.',
   'filter.noSearch': 'Matches, marks and events will appear here after a search.',
   'filter.noMatches': 'No matches.',
+  'filter.searching': 'Searching…',
   'filter.lineTitle': 'Line {line}',
   'filter.results': 'Search results',
 
   'logView.aria': 'Log view',
   'logView.loading': 'Loading…',
+  'logView.renderFailed': 'Rendering failed: {reason}',
   'logView.column': 'Col',
 
   'minimap.seek': 'Overview: click or drag to seek, arrow keys to nudge',
@@ -775,6 +782,7 @@ const en: Record<string, string> = {
   'crawler.markFailed': 'Marking failed: {reason}',
   'crawler.markNavFailed': 'Jumping to a mark failed: {reason}',
   'crawler.searchFailed': 'Search failed: {reason}',
+  'crawler.searchLost': 'The search results are no longer available (the server restarted or the session expired); run the search again',
   'crawler.invalidPatternReason': 'Invalid search pattern: {reason}',
   'crawler.tooLongLines': 'Some lines are too long and were not indexed completely',
   'crawler.colorLabelApplied': '{label}: {word}',

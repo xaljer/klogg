@@ -164,6 +164,21 @@ test('unsorted, overlapping and out of range segments stay usable', () => {
   );
 });
 
+test('a styled run can carry a presentation class next to its style', () => {
+  const markup = composeRowMarkup(
+    row({
+      text: 'red line',
+      ruleRanges: [
+        { ...styled(0, 3, 'color:#001e80;background:#a1b7ff'), className: 'color-label' },
+      ],
+    }),
+  );
+  assert.equal(
+    markup,
+    '<span class="color-label" style="color:#001e80;background:#a1b7ff">red</span> line',
+  );
+});
+
 test('invalid colours are dropped instead of reaching the style attribute', () => {
   const markup = composeRowMarkup(
     row({

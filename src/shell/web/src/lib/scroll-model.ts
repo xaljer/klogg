@@ -91,6 +91,12 @@ export interface ScrollModel {
   readonly state: ScrollModelState;
   setTotal(total: number): void;
   setVisible(visible: number): void;
+  /**
+   * Replaces the window policy. A view whose rows cost different amounts to read
+   * (wrapped rows need a height sample, composed rows cost engine time per row)
+   * switches policy without dropping the loaded window; the next seek uses it.
+   */
+  setPolicy(policy: WindowPolicy): void;
   /** Forgets the loaded window, so the next seek reads it again. */
   invalidate(): void;
   /**
@@ -103,7 +109,8 @@ export interface ScrollModel {
   fail(seq: number): void;
 }
 
-export function createScrollModel(policy: WindowPolicy): ScrollModel {
+export function createScrollModel(initialPolicy: WindowPolicy): ScrollModel {
+  let policy = initialPolicy;
   const state: ScrollModelState = {
     total: 0,
     visible: 0,
@@ -174,6 +181,9 @@ export function createScrollModel(policy: WindowPolicy): ScrollModel {
     setVisible(visible: number): void {
       state.visible = Math.max(0, Math.floor(visible));
       clampPositions();
+    },
+    setPolicy(next: WindowPolicy): void {
+      policy = next;
     },
     invalidate(): void {
       state.window = { from: 0, count: 0 };

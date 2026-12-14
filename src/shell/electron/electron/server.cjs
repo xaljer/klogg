@@ -56,29 +56,49 @@ function buildServerArgs({
   return args;
 }
 
-function appendLog(logFile, chunk) {
-  if (!logFile) {
-    return;
-  }
-  try {
-    fs.mkdirSync(path.dirname(logFile), { recursive: true });
-    fs.appendFileSync(logFile, chunk);
-  } catch {
-    // Logging must never prevent the app from starting.
-  }
-}
-
 function createServerManager({ serverPath, webRoot, logFile = '' }) {
   let child = null;
   let startupLines = [];
   let stderrText = '';
   let stopped = false;
   let exitHandler = null;
+  // The server log is written through a stream: the main process must not block
+  // on disk I/O for every chunk the child prints.
+  let logStream = null;
+
+  function writeLog(chunk) {
+    if (!logFile) {
+      return;
+    }
+    if (!logStream) {
+      try {
+        fs.mkdirSync(path.dirname(logFile), { recursive: true });
+        logStream = fs.createWriteStream(logFile, { flags: 'a' });
+        logStream.on('error', () => {
+          // Logging must never prevent the app from starting.
+        });
+      } catch {
+        return;
+      }
+    }
+    logStream.write(chunk);
+  }
+
+  function closeLog() {
+    const stream = logStream;
+    logStream = null;
+    if (!stream) {
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      stream.end(() => resolve());
+    });
+  }
 
   function stop() {
     const current = child;
     if (!current) {
-      return Promise.resolve();
+      return closeLog();
     }
     child = null;
     stopped = true;
@@ -122,7 +142,7 @@ function createServerManager({ serverPath, webRoot, logFile = '' }) {
 
       forceTimer = setTimeout(finish, 3000);
       forceTimer.unref?.();
-    });
+    }).then(closeLog);
   }
 
   async function start(options = {}) {
@@ -141,8 +161,7 @@ function createServerManager({ serverPath, webRoot, logFile = '' }) {
     child = processChild;
 
     if (logFile) {
-      appendLog(
-        logFile,
+      writeLog(
         `\n[${new Date().toISOString()}] ${serverPath} ${redactServerArgs(args).join(' ')}\n`,
       );
     }
@@ -165,9 +184,7 @@ function createServerManager({ serverPath, webRoot, logFile = '' }) {
       const lineBuffer = { value: '' };
       processChild.stdout.setEncoding('utf8');
       processChild.stdout.on('data', (chunk) => {
-        if (logFile) {
-          appendLog(logFile, chunk);
-        }
+        writeLog(chunk);
         lineBuffer.value += chunk;
         const lines = lineBuffer.value.split(/\r?\n/);
         lineBuffer.value = lines.pop() ?? '';
@@ -190,9 +207,7 @@ function createServerManager({ serverPath, webRoot, logFile = '' }) {
         if (stderrText.length > 32000) {
           stderrText = stderrText.slice(-32000);
         }
-        if (logFile) {
-          appendLog(logFile, chunk);
-        }
+        writeLog(chunk);
       });
 
       processChild.once('error', (error) => {

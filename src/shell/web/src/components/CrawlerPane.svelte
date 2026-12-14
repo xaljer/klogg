@@ -1,13 +1,12 @@
 <script lang="ts">
   import { createEventDispatcher, onDestroy, onMount } from 'svelte';
 
-  import type { ApiClient } from '../lib/api';
+  import { ApiError, type ApiClient } from '../lib/api';
   import type {
     ArchiveEntry,
     EngineErrorPayload,
     FileInfo,
     FileReindexedPayload,
-    HighlightRule,
     IndexedPayload,
     IndexingProgressPayload,
     LineData,
@@ -81,6 +80,9 @@
 
   export let api: ApiClient;
   export let path = '';
+  // Only the visible pane paints and polls: a hidden tab keeps its file and its
+  // search state, but stops asking the server for frames it cannot show.
+  export let active = true;
   export let restoreState: Record<string, any> | null = null;
   export let initialView: ViewHandoffState | null = null;
   export let defaultWrap = false;
@@ -106,7 +108,6 @@
   export let searchHistoryLimit = 20;
   export let autoRunSearch = true;
   export let defaultLiveSearch = true;
-  export let highlightRules: HighlightRule[] = [];
 
   const dispatch = createEventDispatcher<{
     opened: FileInfo;
@@ -236,6 +237,16 @@
   let selectionTime: { source: SelectionSource; delta: SelectionTimeDelta } | null = null;
   let highlightedWord = '';
   let searchPollTimer: number | null = null;
+  let pollInFlight = false;
+  // The current search was stopped by the user: a late completion event must not
+  // reload the projection a second time or re-anchor the view.
+  let searchInterrupted = false;
+  // Identifies the latest search attempt, so an answer that lands after the user
+  // started another search is dropped (and its search id cancelled).
+  let searchRequestSeq = 0;
+  // The search id whose completion has already been applied (SSE and the poll can
+  // both report it).
+  let finishedSearchId: number | null = null;
   let statTimer: number | null = null;
   let recorderPollTimer: number | null = null;
   let recorderProcessId: number | null = null;
@@ -378,16 +389,22 @@
   // so the key only has to be dropped when the server itself may be a new one.
   let appliedVisibilityKey = '';
 
-  async function applyVisibility(id: number | null, keepWindow = false): Promise<void> {
+  async function applyVisibility(
+    id: number | null,
+    keepWindow = false,
+    reload = true,
+  ): Promise<boolean> {
     if (id === null) {
       appliedVisibilityKey = '';
-      reloadProjection(keepWindow);
-      return;
+      if (reload) {
+        reloadProjection(keepWindow);
+      }
+      return true;
     }
     const flags = visibilityFlags();
     const key = `${id}:${flags.matches}:${flags.marks}:${flags.events}`;
     if (key === appliedVisibilityKey) {
-      return;
+      return true;
     }
     try {
       await api.call('search.setVisibility', {
@@ -397,9 +414,13 @@
         events: flags.events,
       });
       appliedVisibilityKey = key;
-      reloadProjection(keepWindow);
+      if (reload) {
+        reloadProjection(keepWindow);
+      }
+      return true;
     } catch (error) {
       notify.internal(error, 'search.setVisibility');
+      return false;
     }
   }
 
@@ -468,7 +489,7 @@
 
   function startStatPolling(): void {
     stopStatPolling();
-    if (!fileInfo || fileInfo.path.includes('://')) {
+    if (!active || !fileInfo || fileInfo.path.includes('://')) {
       return;
     }
     // The engine watcher normally drives file.changed; this cheap stat poll is
@@ -648,7 +669,12 @@
     searchedToLine = 0;
     viewSearchId = null;
     searchRunning = false;
+    // A search still being created for this file must not land after the close.
+    searchRequestSeq += 1;
     stopSearchPolling();
+    stopPartialReload();
+    finishedSearchId = null;
+    searchInterrupted = false;
     matchCache.clear();
     searchTotal = 0;
     currentMatch = -1;
@@ -1246,47 +1272,178 @@
   }
 
   async function finishSearch(id: number | null): Promise<void> {
+    if (id === null || searchId !== id) {
+      return;
+    }
+    // SSE and the fallback poll can both report the same completion.
+    if (finishedSearchId === id) {
+      return;
+    }
+    finishedSearchId = id;
     syncMatchNavigation();
-    if (id !== null && searchId === id) {
-      // Both reloads of this completion share one intent: a live refresh keeps
-      // the window, a user-initiated search re-anchors it.
-      await applyVisibility(id, liveRefreshInFlight);
-      // Swap the filtered pane to the new result set only once it is ready.
-      viewSearchId = id;
-      reloadProjection(liveRefreshInFlight);
+    // Both reloads of this completion share one intent: a live refresh keeps
+    // the window, a user-initiated search re-anchors it. The reload is done
+    // once, after the swap, so the visibility call does not reload as well.
+    await applyVisibility(id, liveRefreshInFlight, false);
+    if (searchId !== id) {
       liveRefreshInFlight = false;
-      const maxResults = executedSearch?.maxResults ?? searchMaxResults;
-      if (maxResults !== null) {
-        searchTotal = Math.min(searchTotal, maxResults);
+      return;
+    }
+    // Swap the filtered pane to the new result set only once it is ready.
+    viewSearchId = id;
+    reloadProjection(liveRefreshInFlight);
+    liveRefreshInFlight = false;
+    const maxResults = executedSearch?.maxResults ?? searchMaxResults;
+    if (maxResults !== null) {
+      searchTotal = Math.min(searchTotal, maxResults);
+    }
+    // Match counts belong to the search bar; keep the toolbar free of
+    // duplicate search status text.
+    statusMessage = '';
+    if (liveSearchPending) {
+      liveSearchPending = false;
+      scheduleLiveSearch();
+    }
+  }
+
+  // While a scan runs the filtered list shows what has been found so far, like
+  // the desktop list. The switch happens on the first progress report, so a
+  // search that finishes at once (the common case) still swaps its result set
+  // exactly once, at completion, and never re-renders the rows under the user.
+  let partialReloadTimer: number | null = null;
+  let lastPartialReload = 0;
+
+  function maybeShowPartialResults(): void {
+    if (!active || !searchRunning || searchId === null || searchInterrupted) {
+      return;
+    }
+    if (viewSearchId !== searchId) {
+      viewSearchId = searchId;
+      reloadProjection(false);
+      return;
+    }
+    requestPartialReload();
+  }
+
+  function requestPartialReload(): void {
+    if (!active || !searchRunning || searchId === null || viewSearchId !== searchId) {
+      return;
+    }
+    if (partialReloadTimer !== null) {
+      return;
+    }
+    const wait = Math.max(0, 250 - (Date.now() - lastPartialReload));
+    partialReloadTimer = window.setTimeout(() => {
+      partialReloadTimer = null;
+      lastPartialReload = Date.now();
+      if (active && searchRunning && searchId !== null && viewSearchId === searchId) {
+        // Growing results must not move the list under the reader.
+        reloadProjection(true);
       }
-      // Match counts belong to the search bar; keep the toolbar free of
-      // duplicate search status text.
-      statusMessage = '';
-      if (liveSearchPending) {
-        liveSearchPending = false;
-        scheduleLiveSearch();
+    }, wait);
+  }
+
+  function stopPartialReload(): void {
+    if (partialReloadTimer !== null) {
+      window.clearTimeout(partialReloadTimer);
+      partialReloadTimer = null;
+    }
+  }
+
+  /**
+   * The event stream lost events: re-read the search state instead of trusting
+   * the local progress. A search the server no longer knows (the client was
+   * reaped, or the server restarted) is dropped rather than polled for ever.
+   */
+  async function resyncAfterStreamReset(): Promise<void> {
+    frameRevision += 1;
+    reloadProjection(false);
+    if (searchId === null) {
+      return;
+    }
+    const id = searchId;
+    try {
+      const result = await api.searchProgress(id);
+      if (searchId !== id) {
+        return;
       }
+      searchProgress = result.progress;
+      searchTotal = result.totalMatches;
+      searchRunning = result.progress < 1;
+      if (result.progress >= 1) {
+        stopSearchPolling();
+        if (!searchInterrupted) {
+          await finishSearch(id);
+        }
+      } else {
+        startSearchPolling(id);
+      }
+    } catch (error) {
+      if (searchId !== id) {
+        return;
+      }
+      if (!(error instanceof ApiError) || error.code !== 'InvalidSearchId') {
+        // A transient failure: the poll will take over from here.
+        startSearchPolling(id);
+        return;
+      }
+      // The search is gone with the client that owned it.
+      stopSearchPolling();
+      stopPartialReload();
+      searchId = null;
+      viewSearchId = null;
+      searchRunning = false;
+      searchInterrupted = false;
+      finishedSearchId = null;
+      searchProgress = 0;
+      searchTotal = 0;
+      matchCache.clear();
+      currentMatch = -1;
+      notify.warning('crawler.searchLost');
     }
   }
 
   function startSearchPolling(id: number): void {
     stopSearchPolling();
+    // A hidden pane still gets the SSE completion/progress events; the poll is
+    // only the fallback for a lost stream, so it resumes with the tab.
+    if (!active) {
+      return;
+    }
     searchPollTimer = window.setInterval(async () => {
       if (searchId !== id) {
         stopSearchPolling();
         return;
       }
+      // The interval does not wait for the previous callback's request.
+      if (pollInFlight) {
+        return;
+      }
+      pollInFlight = true;
       try {
         const result = await api.searchProgress(id);
+        if (searchId !== id) {
+          return;
+        }
         searchProgress = result.progress;
         searchTotal = result.totalMatches;
         if (result.progress >= 1) {
           searchRunning = false;
           stopSearchPolling();
-          await finishSearch(id);
+          if (!searchInterrupted) {
+            await finishSearch(id);
+          }
+        } else {
+          maybeShowPartialResults();
         }
-      } catch {
-        stopSearchPolling();
+      } catch (error) {
+        // A search the server no longer knows will never complete; anything
+        // else (a dropped connection, a timeout) is worth another poll.
+        if (error instanceof ApiError && error.code === 'InvalidSearchId') {
+          stopSearchPolling();
+        }
+      } finally {
+        pollInFlight = false;
       }
     }, 300);
   }
@@ -1465,13 +1622,27 @@
         }
       }
 
-      if (!live && searchId !== null) {
-        // Both views keep showing this result set until the new search is
-        // ready, so stop it without destroying it.
+      // From here on the attempt mutates state; a newer attempt makes this one
+      // stale, and its answer must be dropped instead of winning a race.
+      const requestSeq = ++searchRequestSeq;
+      if (!live) {
+        liveRefreshInFlight = false;
+        searchInterrupted = false;
+      }
+
+      // Any full run replaces the previous result set, a live refresh included:
+      // a range-bounded search cannot be extended, so it lands here on every
+      // growth tick, and leaving the old search behind would leak one result
+      // set per tick. The views keep reading the retired id until the new
+      // search completes (cancelDetachedSearches waits for that).
+      if (searchId !== null) {
         retireSearch(searchId);
         if (searchRunning) {
           await api.interruptSearch(searchId).catch(() => {});
         }
+      }
+      if (requestSeq !== searchRequestSeq) {
+        return;
       }
 
       const fromLine = search.fromLine;
@@ -1508,8 +1679,15 @@
         const previousSearchId = searchId;
         try {
           await api.extendSearch(previousSearchId, totalLines);
+          if (requestSeq !== searchRequestSeq) {
+            return;
+          }
           searchedToLine = totalLines;
           searchRunning = true;
+          // The extended search will complete again: allow its completion to
+          // apply (it may have completed once already under this id).
+          finishedSearchId = null;
+          searchInterrupted = false;
           startSearchPolling(previousSearchId);
           return;
         } catch {
@@ -1520,6 +1698,11 @@
 
       const scanEnd = totalLines;
       const result = await api.runSearch(fileInfo.fileId, snapshotSearchParams(search));
+      if (requestSeq !== searchRequestSeq) {
+        // A newer search took over while the server was creating this one.
+        api.cancelSearch(result.searchId).catch(() => {});
+        return;
+      }
 
       // History keeps the compact chip syntax (`a|b`), not the generated
       // boolean expression that the engine receives. A live refresh reaches
@@ -1537,6 +1720,8 @@
         }
       }
       searchId = result.searchId;
+      finishedSearchId = null;
+      searchInterrupted = false;
       cancelDetachedSearches();
       searchedToLine = scanEnd;
       matchCache.clear();
@@ -1546,11 +1731,21 @@
         searchTotal = 0;
         matchCache.clear();
         currentMatch = -1;
+        // The visibility must be on before the view reads the new id.
+        const visible = await applyVisibility(result.searchId, false, false);
+        if (requestSeq !== searchRequestSeq) {
+          return;
+        }
+        if (!visible) {
+          // The view keeps the previous search; do not poll a search it cannot
+          // show correctly.
+          searchRunning = false;
+          return;
+        }
       }
       statusMessage = '';
       startSearchPolling(result.searchId);
     } catch (error) {
-      // A live refresh runs on its own; only a search the user started is theirs to fix.
       if (live) {
         notify.internal(error, 'search.run (live refresh)');
       } else {
@@ -1564,7 +1759,9 @@
 
   async function stopSearch(): Promise<void> {
     stopSearchPolling();
+    stopPartialReload();
     searchRunning = false;
+    searchInterrupted = true;
     liveSearchPending = false;
     liveRefreshInFlight = false;
     if (searchId === null) {
@@ -2411,6 +2608,9 @@
           searchProgress = payload.ratio;
           searchTotal = payload.matched;
           searchRunning = payload.ratio < 1;
+          if (searchRunning) {
+            maybeShowPartialResults();
+          }
         }
         break;
       }
@@ -2424,7 +2624,12 @@
               ? Math.min(payload.totalMatches, searchMaxResults)
               : payload.totalMatches;
           stopSearchPolling();
-          void finishSearch(payload.searchId);
+          stopPartialReload();
+          // A stopped search still reports its final count; the view already
+          // shows what was found, so there is nothing left to reload.
+          if (!searchInterrupted) {
+            void finishSearch(payload.searchId);
+          }
         }
         break;
       }
@@ -2446,19 +2651,13 @@
         }
         break;
       }
-      case 'view.changed': {
-        frameRevision += 1;
-        reloadProjection(false);
-        break;
-      }
       case 'stream.reset': {
-        // A reconnected server hands out its search ids from the start again.
+        // The stream dropped events (overflow) or reconnected: everything the
+        // events drove has to be pulled again, including search progress.
         appliedVisibilityKey = '';
         void refreshInfo();
         void refreshMarks(false);
-        if (searchId !== null) {
-          syncMatchNavigation();
-        }
+        void resyncAfterStreamReset();
         break;
       }
       default:
@@ -2662,8 +2861,30 @@
       window.clearTimeout(liveSearchTimer);
       liveSearchTimer = null;
     }
+    if (partialReloadTimer !== null) {
+      window.clearTimeout(partialReloadTimer);
+      partialReloadTimer = null;
+    }
     void close();
   });
+
+  // A hidden tab stops its fallback polling; becoming visible resumes it. The
+  // line count, marks and search state stay live through the SSE events either
+  // way, so nothing has to be refetched from scratch.
+  $: {
+    void active;
+    if (active) {
+      if (fileInfo) {
+        startStatPolling();
+      }
+      if (searchRunning && searchId !== null) {
+        startSearchPolling(searchId);
+      }
+    } else {
+      stopStatPolling();
+      stopSearchPolling();
+    }
+  }
 </script>
 
 <svelte:window
@@ -2742,6 +2963,7 @@
           <LogViewport
             bind:this={viewportRef}
             {api}
+            {active}
             {fileId}
             {totalLines}
             {firstLine}
@@ -2792,6 +3014,7 @@
           />
           <Minimap
             {api}
+            {active}
             {fileId}
             {searchId}
             total={totalLines}
@@ -2864,6 +3087,8 @@
         <FilteredView
           bind:this={filteredRef}
           {api}
+          {active}
+          searching={searchRunning && viewSearchId === searchId}
           {fileId}
           searchId={viewSearchId}
           keepWindow={keepWindowRevision === projectionRevision}
@@ -2872,6 +3097,9 @@
           pattern={activePattern}
           regex={activeSearchRegex}
           caseSensitive={activeSearchCase}
+          searchFromLine={searchFromLine}
+          searchToLine={searchToLine}
+          fileTotalLines={totalLines}
           projectionRevision={projectionRevision}
           displayLimit={searchMaxResults}
           {wrap}
@@ -2883,9 +3111,8 @@
           showLineNumbers={showFilteredLineNumbers}
           highlightWord={highlightedWord}
           {ansiProcessing}
-          {highlightRules}
-          {quickDefs}
           {quickWords}
+          {quickDefs}
           palette={theme.palette}
           on:wordHighlight={(event) => setHighlightedWord(event.detail)}
           on:selectLine={(event) => jumpToLine(event.detail)}

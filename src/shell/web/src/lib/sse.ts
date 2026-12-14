@@ -4,8 +4,6 @@ export type StreamStatus = 'connecting' | 'online' | 'reconnecting' | 'closed';
 
 const EVENT_TYPES = [
   'client.hello',
-  'client.joined',
-  'client.left',
   'stream.reset',
   'file.indexed',
   'file.changed',
@@ -18,7 +16,6 @@ const EVENT_TYPES = [
   'event.extraction.completed',
   'marks.changed',
   'engine.error',
-  'view.changed',
 ];
 
 export class EventStream {

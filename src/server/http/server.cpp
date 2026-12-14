@@ -23,7 +23,9 @@
 #include <atomic>
 #include <chrono>
 #include <filesystem>
+#include <functional>
 #include <memory>
+#include <random>
 #include <thread>
 #include <utility>
 
@@ -36,6 +38,7 @@
 #include "client_registry.h"
 #include "event_hub.h"
 #include "json_convert.h"
+#include "request_guard.h"
 #include "rpc_dispatcher.h"
 
 namespace klogg::server {
@@ -50,26 +53,26 @@ code{background:#313244;padding:2px 6px;border-radius:4px}</style></head>
 <p>The HTTP API is running. See <code>docs/architecture/web-api.md</code>.</p>
 <p>Probe: <code>POST /api/system.info</code></p></body></html>)HTML";
 
+constexpr const char* kForbiddenJson
+    = R"({"ok":false,"error":{"code":"Forbidden","message":"request rejected by the transport policy"}})";
+constexpr const char* kMediaTypeJson
+    = R"({"ok":false,"error":{"code":"UnsupportedMediaType","message":"application/json required"}})";
+constexpr const char* kUnauthorizedJson
+    = R"({"ok":false,"error":{"code":"Unauthorized","message":"missing or invalid token"}})";
+constexpr const char* kInvalidJson
+    = R"({"ok":false,"error":{"code":"InvalidRequest","message":"body is not valid JSON"}})";
+
+// The page loads only from this server (whatever embedded it). Styles are inline
+// because Svelte and xterm set style attributes; scripts are not.
+constexpr const char* kContentSecurityPolicy
+    = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+      "img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; "
+      "frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'";
+
 bool isLoopbackAddress( const std::string& address )
 {
     return address == "127.0.0.1" || address == "localhost" || address == "::1"
            || address == "[::1]";
-}
-
-bool isAllowedOrigin( const std::string& origin, bool anyOrigin )
-{
-    if ( origin.empty() ) {
-        return false;
-    }
-    if ( anyOrigin ) {
-        return true;
-    }
-    const auto isLocal
-        = [ & ]( const std::string& prefix ) { return origin.rfind( prefix, 0 ) == 0; };
-    return isLocal( "http://localhost:" ) || isLocal( "http://127.0.0.1:" )
-           || isLocal( "http://[::1]:" ) || isLocal( "https://localhost:" )
-           || isLocal( "https://127.0.0.1:" ) || isLocal( "https://[::1]:" )
-           || origin == "http://localhost" || origin == "http://127.0.0.1";
 }
 
 // Log payloads are arbitrary bytes. JSON strings must be valid UTF-8, so
@@ -77,6 +80,15 @@ bool isAllowedOrigin( const std::string& origin, bool anyOrigin )
 std::string dumpJson( const nlohmann::json& value )
 {
     return value.dump( -1, ' ', false, nlohmann::json::error_handler_t::replace );
+}
+
+// Identifies this server process. Client ids and search ids start over after a
+// restart, so a client has to be able to tell a new process from the old one.
+std::string makeBootId()
+{
+    std::random_device device;
+    std::uint64_t value = ( static_cast<std::uint64_t>( device() ) << 32 ) ^ device();
+    return std::to_string( value );
 }
 
 } // namespace
@@ -94,6 +106,7 @@ struct Server::Impl {
     void stop();
 
     void dropClient( const std::string& id );
+    void sweepIdleClients();
     bool writeSseEvent( httplib::DataSink& sink, ClientStream& stream, const HubEvent& event );
     void installRoutes();
 
@@ -105,6 +118,8 @@ struct Server::Impl {
     httplib::Server http;
     std::thread thread;
     std::atomic<bool> started{ false };
+    std::atomic<std::int64_t> lastSweepMs{ 0 };
+    const std::string bootId = makeBootId();
     int boundPort = 0;
 };
 
@@ -119,6 +134,37 @@ void Server::Impl::dropClient( const std::string& id )
         session.closeFile( file );
     }
     hub.removeClient( id );
+}
+
+void Server::Impl::sweepIdleClients()
+{
+    if ( options.clientIdleTimeoutMs <= 0 ) {
+        return;
+    }
+    // Sweep from the request path instead of a timer thread: a server that gets
+    // no requests has nothing to leak. The interval is bounded so a short
+    // timeout (tests, embedded) is honoured.
+    const auto now = ClientRegistry::nowMs();
+    const auto interval = std::min<std::int64_t>(
+        5000, std::max<std::int64_t>( 100, options.clientIdleTimeoutMs / 2 ) );
+    auto expected = lastSweepMs.load( std::memory_order_relaxed );
+    if ( now - expected < interval ) {
+        return;
+    }
+    if ( !lastSweepMs.compare_exchange_strong( expected, now, std::memory_order_relaxed ) ) {
+        return;
+    }
+
+    for ( const auto& client : registry.reapIdle( options.clientIdleTimeoutMs ) ) {
+        dispatcher.stopClient( client.id );
+        for ( const auto search : client.resources.searches ) {
+            session.cancelSearch( search );
+        }
+        for ( const auto file : client.resources.files ) {
+            session.closeFile( file );
+        }
+        hub.removeClient( client.id );
+    }
 }
 
 bool Server::Impl::writeSseEvent( httplib::DataSink& sink, ClientStream& stream,
@@ -140,8 +186,17 @@ void Server::Impl::installRoutes()
 {
     http.set_pre_routing_handler( [ this ]( const httplib::Request& request,
                                             httplib::Response& response ) {
+        // Headers that apply to every response, including the static files and
+        // the error pages: no framing, no MIME sniffing, no token in Referer,
+        // and a page that can only talk to this server.
+        response.set_header( "X-Content-Type-Options", "nosniff" );
+        response.set_header( "X-Frame-Options", "DENY" );
+        response.set_header( "Referrer-Policy", "no-referrer" );
+        response.set_header( "Content-Security-Policy", kContentSecurityPolicy );
+
         const auto origin = request.get_header_value( "Origin" );
-        if ( isAllowedOrigin( origin, options.allowAnyOrigin ) ) {
+        const bool originAllowed = isAllowedOrigin( origin, options.allowAnyOrigin );
+        if ( originAllowed ) {
             response.set_header( "Access-Control-Allow-Origin", origin );
             response.set_header( "Vary", "Origin" );
             response.set_header( "Access-Control-Allow-Methods", "GET, POST, OPTIONS" );
@@ -156,16 +211,44 @@ void Server::Impl::installRoutes()
             return httplib::Server::HandlerResponse::Handled;
         }
 
-        if ( !options.token.empty() && request.path.rfind( "/api/", 0 ) == 0 ) {
+        if ( request.path.rfind( "/api/", 0 ) != 0 ) {
+            return httplib::Server::HandlerResponse::Unhandled;
+        }
+
+        // A page the user merely visited must not drive the API. Browsers send
+        // Origin on every cross-site POST; native clients send none.
+        if ( !origin.empty() && !originAllowed ) {
+            response.status = 403;
+            response.set_content( kForbiddenJson, "application/json" );
+            return httplib::Server::HandlerResponse::Handled;
+        }
+
+        // DNS rebinding reaches 127.0.0.1 under the attacker's own host name;
+        // a loopback-bound server only answers loopback Host headers.
+        if ( isLoopbackAddress( options.listenAddress )
+             && !isLoopbackHost( request.get_header_value( "Host" ), boundPort ) ) {
+            response.status = 403;
+            response.set_content( kForbiddenJson, "application/json" );
+            return httplib::Server::HandlerResponse::Handled;
+        }
+
+        // application/json is what forces a preflight for a cross-site POST;
+        // accepting text/plain would let a no-cors request through.
+        if ( request.method == "POST"
+             && !isJsonContentType( request.get_header_value( "Content-Type" ) ) ) {
+            response.status = 415;
+            response.set_content( kMediaTypeJson, "application/json" );
+            return httplib::Server::HandlerResponse::Handled;
+        }
+
+        if ( !options.token.empty() ) {
             const auto authorization = request.get_header_value( "Authorization" );
             const auto queryToken = request.get_param_value( "token" );
             const auto expected = "Bearer " + options.token;
             if ( authorization != expected
                  && ( queryToken.empty() || queryToken != options.token ) ) {
                 response.status = 401;
-                response.set_content(
-                    R"({"ok":false,"error":{"code":"Unauthorized","message":"missing or invalid token"}})",
-                    "application/json" );
+                response.set_content( kUnauthorizedJson, "application/json" );
                 return httplib::Server::HandlerResponse::Handled;
             }
         }
@@ -178,6 +261,17 @@ void Server::Impl::installRoutes()
         const auto method = request.matches[ 1 ].str();
         std::string clientId = request.get_header_value( "X-Klogg-Client-Id" );
 
+        // Unload-time release: the page closes what it opened instead of leaving
+        // it to the idle reaper. Unknown ids are ignored, never minted.
+        if ( method == "session.disconnect" ) {
+            if ( !clientId.empty() && registry.find( clientId ) ) {
+                dropClient( clientId );
+            }
+            response.status = 200;
+            response.set_content( R"({"ok":true,"value":{}})", "application/json" );
+            return;
+        }
+
         if ( method != "session.connect" ) {
             if ( clientId.empty() || !registry.find( clientId ) ) {
                 clientId = registry.create( "anonymous", "human" )->id;
@@ -187,14 +281,14 @@ void Server::Impl::installRoutes()
             }
         }
 
+        sweepIdleClients();
+
         nlohmann::json params = nlohmann::json::object();
         if ( !request.body.empty() ) {
             params = nlohmann::json::parse( request.body, nullptr, false );
             if ( params.is_discarded() ) {
                 response.status = 400;
-                response.set_content(
-                    R"({"ok":false,"error":{"code":"InvalidRequest","message":"body is not valid JSON"}})",
-                    "application/json" );
+                response.set_content( kInvalidJson, "application/json" );
                 return;
             }
         }
@@ -219,7 +313,25 @@ void Server::Impl::installRoutes()
             }
 
             auto stream = hub.addClient( info->id );
+            registry.setStreamAttached( info->id, true );
             const auto cleaned = std::make_shared<bool>( false );
+            // A lost stream only detaches the subscription: the client keeps
+            // its files and searches, so EventSource's reconnect (same
+            // clientId in the query) resumes instead of finding everything it
+            // owned destroyed. Explicit disconnect, the idle reaper and server
+            // shutdown release the resources.
+            const auto detach = std::make_shared<std::function<void()>>(
+                [ this, info, stream, cleaned ] {
+                    if ( *cleaned ) {
+                        return;
+                    }
+                    *cleaned = true;
+                    if ( !hub.isCurrent( info->id, stream ) ) {
+                        return;
+                    }
+                    registry.setStreamAttached( info->id, false );
+                    hub.removeClient( info->id );
+                } );
             // EventSource reconnects carry Last-Event-ID; the MVP does not
             // replay the gap, it asks the client to refetch the full state.
             const bool reconnected = request.has_header( "Last-Event-ID" );
@@ -229,18 +341,9 @@ void Server::Impl::installRoutes()
             response.set_header( "Connection", "keep-alive" );
             response.set_chunked_content_provider(
                 "text/event-stream",
-                [ this, info, stream, cleaned, reconnected ]( std::size_t,
-                                                              httplib::DataSink& sink ) -> bool {
-                    const auto cleanup = [ this, info, stream, cleaned ] {
-                        if ( *cleaned ) {
-                            return;
-                        }
-                        *cleaned = true;
-                        if ( !hub.isCurrent( info->id, stream ) ) {
-                            return;
-                        }
-                        dropClient( info->id );
-                    };
+                [ this, info, stream, detach, reconnected ]( std::size_t,
+                                                             httplib::DataSink& sink ) -> bool {
+                    const auto cleanup = [ &detach ] { ( *detach )(); };
 
                     if ( !stream->helloWritten ) {
                         stream->helloWritten = true;
@@ -250,6 +353,7 @@ void Server::Impl::installRoutes()
                                                        { { "clientId", info->id },
                                                          { "apiVersion", kloggApiVersion() },
                                                          { "serverVersion", session.version() },
+                                                         { "serverBootId", bootId },
                                                          { "capabilities", info->capabilities },
                                                          { "role", info->role } } } ) ) {
                             cleanup();
@@ -265,7 +369,7 @@ void Server::Impl::installRoutes()
                         }
                     }
 
-                    auto event = hub.nextEvent( stream, 15000 );
+                    auto event = hub.nextEvent( stream, static_cast<int>( options.sseHeartbeatMs ) );
                     if ( event ) {
                         if ( !writeSseEvent( sink, *stream, *event ) ) {
                             cleanup();
@@ -286,7 +390,7 @@ void Server::Impl::installRoutes()
                     }
                     return true;
                 },
-                [ cleaned ]( bool ) { *cleaned = true; } );
+                [ detach ]( bool ) { ( *detach )(); } );
         } );
 
     http.Get( "/health", []( const httplib::Request&, httplib::Response& response ) {

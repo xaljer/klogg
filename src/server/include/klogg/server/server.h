@@ -20,6 +20,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <string>
@@ -63,6 +64,17 @@ struct ServerOptions {
     std::size_t maxLinesPerRequest = 10000;
     std::size_t maxEventsPerClient = 1024;
     int threadCount = 32;
+
+    // How long an idle SSE response waits before writing a heartbeat comment.
+    // Also how quickly a vanished subscriber is noticed (the failed write is
+    // what detaches it), so tests can shorten it.
+    std::int64_t sseHeartbeatMs = 15000;
+
+    // A client that subscribed and then vanished (closed tab, crashed browser)
+    // keeps its files and searches until this much idle time passes. Clients
+    // that never subscribed are HTTP-only callers and are never reaped: they
+    // are expected to close what they opened. Zero disables the reaper.
+    std::int64_t clientIdleTimeoutMs = 5 * 60 * 1000;
 };
 
 // One HTTP endpoint over one Session. Start() runs the accept loop on a

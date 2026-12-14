@@ -8,6 +8,8 @@ export interface TextRange {
 
 export interface StyledRange extends TextRange {
   style: string;
+  /** Presentation tag of the run, e.g. a colour label; never derived from log text. */
+  className?: string;
 }
 
 export interface RowMarkupInput {
@@ -104,9 +106,16 @@ export function composeRowMarkup(input: RowMarkupInput): string {
     .map((range) => clampRange(range, text.length))
     .filter((range): range is TextRange => range !== null);
   const ruleRanges = input.ruleRanges
-    .map((range) => {
+    .map((range): StyledRange | null => {
       const clamped = clampRange(range, text.length);
-      return clamped ? { ...clamped, style: range.style } : null;
+      if (!clamped) {
+        return null;
+      }
+      const styled: StyledRange = { ...clamped, style: range.style };
+      if (range.className) {
+        styled.className = range.className;
+      }
+      return styled;
     })
     .filter((range): range is StyledRange => range !== null);
   const labelRanges = input.labelRanges
@@ -155,7 +164,8 @@ export function composeRowMarkup(input: RowMarkupInput): string {
       continue;
     }
     if (rule) {
-      result += `<span${styleAttribute(rule.style)}>${content}</span>`;
+      const className = rule.className ? ` class="${rule.className}"` : '';
+      result += `<span${className}${styleAttribute(rule.style)}>${content}</span>`;
       continue;
     }
     result += content;

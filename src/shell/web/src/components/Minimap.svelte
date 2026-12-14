@@ -9,6 +9,9 @@
   export let api: ApiClient;
   export let fileId: number | null = null;
   export let searchId: number | null = null;
+  // A hidden pane does not sample the projection: the density is recomputed when
+  // the tab becomes visible again.
+  export let active = true;
   /** Rows in this space: file lines, or result indices for a projection. */
   export let total = 0;
   /** First row the pane shows, or is heading to. */
@@ -54,7 +57,7 @@
       window.clearTimeout(loadTimer);
       loadTimer = 0;
     }
-    if (!api || fileId === null || total <= 0) {
+    if (!api || fileId === null || total <= 0 || !active) {
       samples = [];
       pendingSince = 0;
       return;
@@ -79,6 +82,20 @@
     const seq = ++requestSeq;
     const requestScope = scope;
     try {
+      if (space === 'projection' && !projectionLines && searchId !== null) {
+        // One request for the whole density strip: the projection rows are
+        // indices the client cannot resolve itself (this used to be a lookup
+        // per sampled row).
+        const result = await api.filteredSamples(
+          searchId,
+          sampleLines(total, PROJECTION_SAMPLES),
+        );
+        if (seq !== requestSeq || requestScope !== scope) {
+          return;
+        }
+        samples = result.samples.map((sample) => ({ row: sample.index, flag: sample.flags }));
+        return;
+      }
       const rows = await sampleRows();
       if (seq !== requestSeq || requestScope !== scope) {
         return;
@@ -122,17 +139,8 @@
       }
       return rows;
     }
-    if (searchId === null) {
-      return [];
-    }
-    const sampled = await Promise.all(
-      sampleLines(total, PROJECTION_SAMPLES).map(async (row) => {
-        const result = await api.getFilteredLineNumbers(searchId, row, 1);
-        const line = result.lines[0];
-        return line === undefined ? null : { row, line };
-      }),
-    );
-    return sampled.filter((sample): sample is { row: number; line: number } => sample !== null);
+    // A search projection is sampled through filteredSamples in load().
+    return [];
   }
 
   function draw(): void {
@@ -255,6 +263,7 @@
 
   $: {
     void scope;
+    void active;
     scheduleLoad();
   }
 

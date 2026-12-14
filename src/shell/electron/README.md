@@ -59,8 +59,12 @@ $env:ELECTRON_BUILDER_BINARIES_MIRROR = 'https://cdn.npmmirror.com/binaries/elec
 
 ## Server mode
 
-Enable **Server Mode** from the tray icon menu. The same sidecar restarts
-with:
+Every deployment is authenticated, loopback included: the sidecar always receives
+`--token`. The token reaches the page through the preload bridge, not through the
+window URL, and the page asks for it before connecting. The transport independently
+rejects browser-shaped requests (foreign `Origin`/`Host`, non-JSON bodies), so a page
+the user merely visited cannot drive the local API. Enable **Server Mode** from the
+tray icon menu to expose the same sidecar on the network. It restarts with:
 
 ```json
 {
@@ -73,9 +77,10 @@ with:
 ```
 
 The settings file is `desktop-settings.json` under Electron's `userData`
-directory. **Show Server Address�?* in the tray menu displays the local and
-external URLs and **Copy Server Address** copies the external URL. Remote
-clients must append the token as `?token=...`; the Web UI sends it as an
+directory. **Show Server Address** in the tray menu displays the local and
+external URLs and **Copy Server Address** copies the external URL. Those
+addresses carry the token as `?token=...` so they work in a browser; local
+windows do not need it in their URL. The Web UI sends the token as an
 `Authorization: Bearer` header for RPC and as a query parameter for SSE.
 
 `tempDir` is the host-side temporary folder passed to

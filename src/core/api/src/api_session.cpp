@@ -566,6 +566,46 @@ Result<ViewportResult> Session::renderViewport( FileId id, std::optional<SearchI
     return impl_->context->renderViewport( id, searchId, firstLine, visibleLines, options );
 }
 
+Result<ViewportResult> Session::renderLines( FileId id, std::optional<SearchId> searchId,
+                                             const std::vector<LineNumber>& lines,
+                                             const ViewportOptions& options )
+{
+    if ( readChannelQueued() ) {
+        KLOGG_TRACE_SCOPE( "api", "Session::renderLines" );
+        return impl_->dispatch(
+            [ & ]( EngineContext* ctx ) { return ctx->renderLines( id, searchId, lines, options ); } );
+    }
+    KLOGG_TRACE_SCOPE( "api.read", "Session::renderLines" );
+    return impl_->context->renderLines( id, searchId, lines, options );
+}
+
+Result<ViewportResult> Session::renderFilteredLines( SearchId id, uint64_t fromIndex,
+                                                     uint32_t count,
+                                                     const ViewportOptions& options )
+{
+    if ( readChannelQueued() ) {
+        KLOGG_TRACE_SCOPE( "api", "Session::renderFilteredLines" );
+        return impl_->dispatch( [ & ]( EngineContext* ctx ) {
+            return ctx->renderFilteredLines( id, fromIndex, count, options );
+        } );
+    }
+    KLOGG_TRACE_SCOPE( "api.read", "Session::renderFilteredLines" );
+    return impl_->context->renderFilteredLines( id, fromIndex, count, options );
+}
+
+Result<std::vector<FilteredSample>>
+Session::filteredSamples( SearchId id, const std::vector<uint64_t>& indices )
+{
+    if ( readChannelQueued() ) {
+        KLOGG_TRACE_SCOPE( "api", "Session::filteredSamples" );
+        return impl_->dispatch( [ & ]( EngineContext* ctx ) {
+            return ctx->filteredSamples( id, indices );
+        } );
+    }
+    KLOGG_TRACE_SCOPE( "api.read", "Session::filteredSamples" );
+    return impl_->context->filteredSamples( id, indices );
+}
+
 Result<RenderedHtml> Session::renderLinesHtml( FileId id, std::optional<SearchId> searchId,
                                                const std::vector<LineNumber>& lines,
                                                const HtmlRenderOptions& options )

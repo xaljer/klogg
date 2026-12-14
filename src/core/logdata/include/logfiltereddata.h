@@ -228,6 +228,11 @@ public:
         LinesCount getNbLine() const;
         // Pure-match count (the union projection may be larger)
         LinesCount getNbMatches() const;
+        // Match-indexed twins of the two calls above: they address the match
+        // array itself, so an index stays a match index when marks or events
+        // are visible in the projection.
+        LineNumber getMatchLineNumber( LineNumber index ) const;
+        LineNumber getMatchIndex( LineNumber line ) const;
 
     private:
         friend class LogFilteredData;

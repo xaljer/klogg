@@ -98,6 +98,18 @@ std::vector<ClientInfo> ClientRegistry::list() const
     return result;
 }
 
+ClientResources ClientRegistry::resourcesOf( const ClientInfo& info )
+{
+    ClientResources resources;
+    resources.searches.assign( info.searches.begin(), info.searches.end() );
+    for ( const auto& [ fileId, references ] : info.files ) {
+        for ( int i = 0; i < references; ++i ) {
+            resources.files.push_back( fileId );
+        }
+    }
+    return resources;
+}
+
 ClientResources ClientRegistry::remove( const std::string& id )
 {
     std::lock_guard lock( mutex_ );
@@ -106,15 +118,33 @@ ClientResources ClientRegistry::remove( const std::string& id )
         return {};
     }
 
-    ClientResources resources;
-    resources.searches.assign( it->second->searches.begin(), it->second->searches.end() );
-    for ( const auto& [ fileId, references ] : it->second->files ) {
-        for ( int i = 0; i < references; ++i ) {
-            resources.files.push_back( fileId );
-        }
-    }
+    auto resources = resourcesOf( *it->second );
     clients_.erase( it );
     return resources;
+}
+
+std::vector<ReapedClient> ClientRegistry::reapIdle( std::int64_t idleMs )
+{
+    std::vector<ReapedClient> reaped;
+    if ( idleMs <= 0 ) {
+        return reaped;
+    }
+
+    const auto now = nowMs();
+    std::lock_guard lock( mutex_ );
+    for ( auto it = clients_.begin(); it != clients_.end(); ) {
+        const auto& info = *it->second;
+        const bool collect = info.streamSeen && !info.streamAttached
+                             && info.lastActiveMs > 0 && now - info.lastActiveMs >= idleMs;
+        if ( !collect ) {
+            ++it;
+            continue;
+        }
+        ReapedClient entry{ info.id, resourcesOf( info ) };
+        it = clients_.erase( it );
+        reaped.push_back( std::move( entry ) );
+    }
+    return reaped;
 }
 
 void ClientRegistry::addSearch( const std::string& id, api::SearchId searchId )
@@ -178,6 +208,20 @@ bool ClientRegistry::ownsFile( const std::string& id, api::FileId fileId ) const
     }
     const auto file = it->second->files.find( fileId );
     return file != it->second->files.end() && file->second > 0;
+}
+
+void ClientRegistry::setStreamAttached( const std::string& id, bool attached )
+{
+    std::lock_guard lock( mutex_ );
+    const auto it = clients_.find( id );
+    if ( it == clients_.end() ) {
+        return;
+    }
+    it->second->streamAttached = attached;
+    if ( attached ) {
+        it->second->streamSeen = true;
+        it->second->lastActiveMs = nowMs();
+    }
 }
 
 void ClientRegistry::touch( const std::string& id )

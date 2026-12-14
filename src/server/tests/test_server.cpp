@@ -324,6 +324,32 @@ TEST_CASE( "server: file, search, marks, flags and viewport", "[server]" )
              != std::string::npos );
     REQUIRE_FALSE( viewport.body[ "value" ][ "lines" ][ 0 ][ "chunks" ].empty() );
 
+    // One call composes a projection window: source lines, chunks and flags.
+    const auto composed = post( *client, "render.filteredLines",
+                                { { "searchId", searchId },
+                                  { "fromIndex", 0 },
+                                  { "count", 5 },
+                                  { "options", viewportOptions } },
+                                clientId );
+    REQUIRE( composed.status == 200 );
+    REQUIRE( composed.body[ "value" ][ "lines" ].size() == 5 );
+    REQUIRE( composed.body[ "value" ][ "lines" ][ 0 ][ "lineNumber" ] == 0 );
+    REQUIRE( ( composed.body[ "value" ][ "lines" ][ 0 ][ "flags" ].get<int>() & 2 ) != 0 );
+    REQUIRE( composed.body[ "value" ][ "lines" ][ 0 ][ "text" ].get<std::string>().find( "ERROR" )
+             != std::string::npos );
+    REQUIRE_FALSE( composed.body[ "value" ][ "lines" ][ 0 ][ "chunks" ].empty() );
+
+    // A density-strip sample resolves several indices in one call; past-the-end
+    // indices are skipped.
+    const auto samples = post( *client, "search.filteredSamples",
+                               { { "searchId", searchId }, { "indices", { 0, 5, 1000000 } } },
+                               clientId );
+    REQUIRE( samples.status == 200 );
+    REQUIRE( samples.body[ "value" ][ "samples" ].size() == 2 );
+    REQUIRE( samples.body[ "value" ][ "samples" ][ 0 ][ "index" ] == 0 );
+    REQUIRE( samples.body[ "value" ][ "samples" ][ 0 ][ "line" ] == 0 );
+    REQUIRE( ( samples.body[ "value" ][ "samples" ][ 0 ][ "flags" ].get<int>() & 2 ) != 0 );
+
     const auto html = post( *client, "render.linesHtml",
                             { { "fileId", fileId },
                               { "searchId", searchId },
@@ -672,4 +698,164 @@ TEST_CASE( "server: SSE delivers core events", "[server][sse]" )
 
     sseThread.join();
     REQUIRE( buffer.find( "marks.changed" ) != std::string::npos );
+    // The hello identifies the server process so a client can tell a restart
+    // from a reconnect even when the client and search ids repeat.
+    REQUIRE( buffer.find( "serverBootId" ) != std::string::npos );
+}
+
+TEST_CASE( "server: a dropped event stream does not release the client", "[server][sse]" )
+{
+    TempDir directory;
+    const auto logPath = writeLog( directory.path, "stream.log", 10 );
+
+    server::ServerOptions options;
+    options.sseHeartbeatMs = 100;
+    TestServer testServer( options );
+    auto client = makeClient( testServer.port );
+    const auto clientId = connectClient( *client );
+    const auto fileId = openFile( *client, clientId, logPath );
+
+    {
+        httplib::Client sse( "127.0.0.1", testServer.port );
+        sse.set_read_timeout( 5, 0 );
+        (void)sse.Get( "/api/events?clientId=" + clientId,
+                       []( const char*, std::size_t ) { return false; } );
+    }
+    // Past one heartbeat: the failed write detaches the stream, the client stays.
+    std::this_thread::sleep_for( std::chrono::milliseconds( 400 ) );
+
+    const auto info = post( *client, "file.info", { { "fileId", fileId } }, clientId );
+    REQUIRE( info.status == 200 );
+    const auto list = post( *client, "client.list", json::object(), clientId );
+    bool found = false;
+    for ( const auto& entry : list.body[ "value" ][ "clients" ] ) {
+        if ( entry[ "clientId" ].get<std::string>() == clientId ) {
+            found = true;
+        }
+    }
+    REQUIRE( found );
+}
+
+TEST_CASE( "server: transport rejects browser-shaped cross-site requests", "[server][security]" )
+{
+    TestServer testServer;
+    auto client = makeClient( testServer.port );
+
+    // A cross-site "simple" POST carries its Origin; only loopback origins may
+    // drive the API.
+    const auto foreignOrigin
+        = client->Post( "/api/system.info", httplib::Headers{ { "Origin", "https://evil.example" } },
+                        "{}", "application/json" );
+    REQUIRE( foreignOrigin );
+    REQUIRE( foreignOrigin->status == 403 );
+    REQUIRE( json::parse( foreignOrigin->body )[ "error" ][ "code" ] == "Forbidden" );
+
+    // DNS rebinding reaches 127.0.0.1 under the attacker's own Host name.
+    const auto foreignHost
+        = client->Post( "/api/system.info", httplib::Headers{ { "Host", "evil.example" } }, "{}",
+                        "application/json" );
+    REQUIRE( foreignHost );
+    REQUIRE( foreignHost->status == 403 );
+
+    // A no-cors request cannot set application/json, so any other type is
+    // refused before it reaches a method.
+    const auto plainType = client->Post( "/api/system.info", "{}", "text/plain" );
+    REQUIRE( plainType );
+    REQUIRE( plainType->status == 415 );
+
+    // The built UI and the Vite dev server are loopback origins and still work.
+    const auto localOrigin = client->Post(
+        "/api/system.info", httplib::Headers{ { "Origin", "http://127.0.0.1:5173" } }, "{}",
+        "application/json" );
+    REQUIRE( localOrigin );
+    REQUIRE( localOrigin->status == 200 );
+
+    // Every response carries the page policy headers, static files included.
+    const auto page = client->Get( "/" );
+    REQUIRE( page );
+    REQUIRE( page->status == 200 );
+    REQUIRE_FALSE( page->get_header_value( "Content-Security-Policy" ).empty() );
+    REQUIRE( page->get_header_value( "X-Frame-Options" ) == "DENY" );
+    REQUIRE( page->get_header_value( "Referrer-Policy" ) == "no-referrer" );
+}
+
+TEST_CASE( "server: session.disconnect releases the client's files", "[server]" )
+{
+    TempDir directory;
+    const auto logPath = writeLog( directory.path, "disconnect.log", 10 );
+
+    TestServer testServer;
+    auto client = makeClient( testServer.port );
+    const auto clientId = connectClient( *client );
+    const auto fileId = openFile( *client, clientId, logPath );
+
+    const auto disconnected = post( *client, "session.disconnect", json::object(), clientId );
+    REQUIRE( disconnected.status == 200 );
+
+    // The file was released: no client can read it any more, including a new
+    // request under the old id (which is unknown now and gets a fresh client).
+    const auto other = connectClient( *client, "ai" );
+    const auto info = post( *client, "file.info", { { "fileId", fileId } }, other );
+    REQUIRE( info.status == 404 );
+    const auto resurrected = post( *client, "file.info", { { "fileId", fileId } }, clientId );
+    REQUIRE( resurrected.status == 404 );
+}
+
+TEST_CASE( "server: idle reaper collects vanished subscribers only", "[server]" )
+{
+    TempDir directory;
+    const auto logPath = writeLog( directory.path, "reap.log", 10 );
+
+    server::ServerOptions options;
+    options.clientIdleTimeoutMs = 200;
+    options.sseHeartbeatMs = 100;
+    TestServer testServer( options );
+    auto client = makeClient( testServer.port );
+    const auto clientId = connectClient( *client );
+    const auto fileId = openFile( *client, clientId, logPath );
+
+    // Subscribe and drop the stream the way a closed tab does. The failed
+    // heartbeat write is what detaches it (shortened by the options above).
+    {
+        httplib::Client sse( "127.0.0.1", testServer.port );
+        sse.set_read_timeout( 5, 0 );
+        (void)sse.Get( "/api/events?clientId=" + clientId,
+                       []( const char*, std::size_t ) { return false; } );
+    }
+    std::this_thread::sleep_for( std::chrono::milliseconds( 700 ) );
+
+    // Any later request runs the sweep.
+    const auto other = connectClient( *client, "ai" );
+    const auto info = post( *client, "file.info", { { "fileId", fileId } }, other );
+    REQUIRE( info.status == 404 );
+
+    const auto list = post( *client, "client.list", json::object(), other );
+    REQUIRE( list.status == 200 );
+    for ( const auto& entry : list.body[ "value" ][ "clients" ] ) {
+        REQUIRE( entry[ "clientId" ].get<std::string>() != clientId );
+    }
+}
+
+TEST_CASE( "server: idle reaper leaves HTTP-only clients alone", "[server]" )
+{
+    TempDir directory;
+    const auto logPath = writeLog( directory.path, "keep.log", 10 );
+
+    server::ServerOptions options;
+    options.clientIdleTimeoutMs = 100;
+    TestServer testServer( options );
+    auto client = makeClient( testServer.port );
+    const auto clientId = connectClient( *client );
+    const auto fileId = openFile( *client, clientId, logPath );
+
+    // Never subscribed: a curl-style caller keeps its handles until it closes
+    // them or the server stops.
+    std::this_thread::sleep_for( std::chrono::milliseconds( 500 ) );
+    const auto other = connectClient( *client, "ai" );
+    (void)post( *client, "client.list", json::object(), other );
+
+    const auto info = post( *client, "file.info", { { "fileId", fileId } }, other );
+    REQUIRE( info.status == 200 );
+    const auto owned = post( *client, "file.close", { { "fileId", fileId } }, clientId );
+    REQUIRE( owned.status == 200 );
 }

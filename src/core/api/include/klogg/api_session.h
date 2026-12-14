@@ -178,6 +178,26 @@ public:
                                            LineNumber firstLine, LinesCount visibleLines,
                                            const ViewportOptions& options );
 
+    // Same composition as renderViewport for an explicit set of source lines
+    // (arbitrary order, repeats allowed): the filtered view's rows are result
+    // indices, not a contiguous file range, and it must paint the same chunks
+    // the engine would paint in the main view instead of re-implementing the
+    // highlight rules. No wrapping and no column window: the returned chunks
+    // address the whole line, because such a consumer lays its rows out itself.
+    // Read-only, same read channel and snapshot semantics as renderViewport.
+    Result<ViewportResult> renderLines( FileId id, std::optional<SearchId> searchId,
+                                        const std::vector<LineNumber>& lines,
+                                        const ViewportOptions& options );
+
+    // The filtered view's own frame call: fromIndex/count address the search's
+    // projection (the union of the classes enabled by setSearchVisibility), and
+    // the answer carries the composed chunks, the gutter flags and the source
+    // line numbers of those rows. One call per window instead of mapping rows
+    // on the client, fetching text and flags separately, and re-running the
+    // highlight rules in the shell. Read-only, same semantics as renderLines.
+    Result<ViewportResult> renderFilteredLines( SearchId id, uint64_t fromIndex, uint32_t count,
+                                                const ViewportOptions& options );
+
     // Copy-with-colour twin of renderViewport: composes the given source lines
     // (arbitrary order, repeats allowed) exactly like the paint path does and
     // serializes them as the HTML fragment and plain text of the Qt copy
@@ -212,7 +232,12 @@ public:
     // e.g. the overview sidebar's union projection pull)
     Result<std::vector<LineNumber>> filteredLineNumbers( SearchId id, uint64_t fromIndex,
                                                          uint32_t count );
-    // Selects which line classes a search's filtered view exposes and returns
+    // Samples of a search's projection: the source line and the gutter flags of
+    // each requested projection index, in request order; indices past the end
+    // are skipped. The density strip needs no text, so one call replaces a
+    // lookup and a flag request per sampled row.
+    Result<std::vector<FilteredSample>> filteredSamples( SearchId id,
+                                                         const std::vector<uint64_t>& indices );    // Selects which line classes a search's filtered view exposes and returns
     // the union line count under the new visibility. Enabling marks mirrors
     // the file's session-level marks into the engine view
     Result<LinesCount> setSearchVisibility( SearchId id, bool matches, bool marks, bool events );

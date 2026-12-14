@@ -2536,6 +2536,38 @@ test('ANSI colours follow the setting in the main and the filtered view', async 
     .toBe(false);
 });
 
+test('a reload restores the window and its search from the saved session', async ({ page }) => {
+  // A reload (F5, a server restart, a replaced client) keeps the active file in
+  // the URL. The saved session must bring the other tabs and the search state
+  // back instead of reopening a bare file from the address bar.
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      'klogg.web.settings',
+      JSON.stringify({ language: 'zh-CN', restoreSession: true }),
+    );
+  });
+  await openFile(page, alphaPath);
+  const search = page.locator('.pane-slot.active .search-input');
+  await search.fill('INFO');
+  await search.press('Enter');
+  await expect(page.locator('.pane-slot.active .filtered-row')).toHaveCount(8);
+
+  // A second tab, then back to the first: two tabs, the search on the active one.
+  await page.evaluate((target) => (window as any).__klogg.openPath(target), betaPath);
+  await expect(page.locator('.file-tab-title')).toHaveCount(2);
+  await page.locator('.file-tab').filter({ hasText: 'alpha.log' }).click();
+  await expect(page.locator('.file-tab.active')).toContainText('alpha.log');
+
+  await page.evaluate(() => (window as any).__klogg.persistSession());
+  await page.reload();
+
+  await expect(page.locator('.file-tab-title')).toHaveCount(2);
+  await expect(page.locator('.file-tab.active')).toContainText('alpha.log');
+  await expect(page.locator('.pane-slot.active .search-input')).toHaveValue('INFO');
+  await expect(page.locator('.pane-slot.active .filtered-row')).toHaveCount(8);
+  expect((await paneState(page)).searchTotal).toBe(8);
+});
+
 test('open in new window carries the view state without running the search', async ({
   page,
   context,

@@ -22,4 +22,6 @@ contextBridge.exposeInMainWorld('kloggDesktop', {
   revealItem: (filePath) =>
     ipcRenderer.invoke('klogg:dialog:reveal', typeof filePath === 'string' ? filePath : ''),
   readClipboard: () => ipcRenderer.invoke('klogg:clipboard:read'),
+  // The server token never goes into the window URL; the page asks for it here.
+  readToken: () => ipcRenderer.invoke('klogg:desktop:token'),
 });

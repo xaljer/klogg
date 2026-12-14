@@ -50,8 +50,17 @@ function saveDesktopSettings(filePath, settings) {
   fs.writeFileSync(filePath, `${JSON.stringify(normalized, null, 2)}\n`, 'utf8');
 }
 
+/**
+ * Closing the last window ends a local-only app, but a server-mode sidecar is
+ * still serving remote clients and the tray keeps it reachable.
+ */
+function keepRunningWithoutWindows(settings) {
+  return settings?.serverMode === true;
+}
+
 module.exports = {
   defaultDesktopSettings,
+  keepRunningWithoutWindows,
   loadDesktopSettings,
   saveDesktopSettings,
 };

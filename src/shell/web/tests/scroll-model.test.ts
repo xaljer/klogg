@@ -62,6 +62,24 @@ test('coverage is half open', () => {
   assert.equal(windowCovers({ from: 0, count: 0 }, 0), false);
 });
 
+test('a policy change sizes the next seek and keeps the loaded window', () => {
+  const model = createScrollModel(PAGE);
+  model.setTotal(1000);
+  model.setVisible(30);
+  const first = model.seek(0);
+  assert.ok(first);
+  assert.equal(first.window.count, 200);
+  model.settle(first.seq, first.window);
+
+  // The rows already loaded still answer the current position.
+  assert.equal(model.seek(0), null);
+
+  model.setPolicy(FILE);
+  const next = model.seek(500);
+  assert.ok(next);
+  assert.deepEqual(next.window, { from: 500, count: 36 });
+});
+
 function readyModel(total: number, visible: number, first: number) {
   const model = createScrollModel(PAGE);
   model.setTotal(total);

@@ -5,6 +5,7 @@ const test = require('node:test');
 const { resolveResources, serverExeName } = require('../electron/paths.cjs');
 const {
   defaultDesktopSettings,
+  keepRunningWithoutWindows,
   loadDesktopSettings,
   saveDesktopSettings,
 } = require('../electron/settings.cjs');
@@ -57,6 +58,12 @@ test('desktop settings provide server-mode defaults and a token', () => {
   assert.equal(settings.port, 8080);
   assert.match(settings.token, /^[0-9a-f]{48}$/);
   assert.equal(settings.tempDir, '');
+});
+
+test('only server mode keeps running when the last window closes', () => {
+  assert.equal(keepRunningWithoutWindows({ serverMode: true }), true);
+  assert.equal(keepRunningWithoutWindows({ serverMode: false }), false);
+  assert.equal(keepRunningWithoutWindows(undefined), false);
 });
 
 test('desktop settings sanitize invalid values and round-trip', () => {

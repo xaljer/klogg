@@ -760,6 +760,24 @@ LinesCount LogFilteredData::ReadToken::getNbMatches() const
     return LinesCount( data_->matching_lines_.cardinality() );
 }
 
+LineNumber LogFilteredData::ReadToken::getMatchLineNumber( LineNumber index ) const
+{
+    LineNumber::UnderlyingType line = {};
+    if ( !data_->matching_lines_.select( index.get(), &line ) ) {
+        return maxValue<LineNumber>();
+    }
+    return LineNumber( line );
+}
+
+LineNumber LogFilteredData::ReadToken::getMatchIndex( LineNumber line ) const
+{
+    LineNumber::UnderlyingType index = data_->matching_lines_.rank( line.get() );
+    if ( index > 0 ) {
+        index--;
+    }
+    return LineNumber( index );
+}
+
 void LogFilteredData::updateSearchResultsCache( const SearchCacheKey& searchKey )
 {
     const auto options = optionsHolder_ ? optionsHolder_->get() : EngineOptions{};

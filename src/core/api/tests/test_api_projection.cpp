@@ -103,6 +103,94 @@ SearchId runSearchOrFail( Session& session, FileId id, const std::string& patter
 
 } // namespace
 
+TEST_CASE( "API searchMatches ignores the visibility projection", "[api][projection]" )
+{
+    auto session = createSession();
+    const auto file = writeTempLogFile(
+        { "INFO l0", "WARN l1", "INFO l2", "WARN l3", "INFO l4" } );
+    const auto info = openSyncOrFail( *session, file.path );
+    const auto search = runSearchOrFail( *session, info.id, "WARN" );
+
+    REQUIRE( session->addMarks( info.id, { 0_lnum, 4_lnum } ).has_value() );
+    const auto unionCount = session->setSearchVisibility( search, true, true, false );
+    REQUIRE( unionCount.has_value() );
+    REQUIRE( *unionCount == 4_lcount );
+
+    // Marks are visible in the projection, but a match index must still address
+    // the match array: with marks at 0 and 4 the old union indexing would answer
+    // line 0 and line 1 for the first two matches.
+    const auto matches = session->searchMatches( search, 0, 10 );
+    REQUIRE( matches.has_value() );
+    REQUIRE( matches->size() == 2 );
+    REQUIRE( matches->at( 0 ) == 1_lnum );
+    REQUIRE( matches->at( 1 ) == 3_lnum );
+
+    // The projection itself keeps the union ordering.
+    const auto projected = session->getFilteredLines( search, 0, 10 );
+    REQUIRE( projected.has_value() );
+    REQUIRE( projected->size() == 4 );
+    REQUIRE( projected->at( 0 ).num == 0_lnum );
+    REQUIRE( projected->at( 1 ).num == 1_lnum );
+    REQUIRE( projected->at( 2 ).num == 3_lnum );
+    REQUIRE( projected->at( 3 ).num == 4_lnum );
+}
+
+TEST_CASE( "API filteredSamples maps indices to lines and flags", "[api][projection]" )
+{
+    auto session = createSession();
+    const auto file = writeTempLogFile(
+        { "INFO l0", "WARN l1", "INFO l2", "WARN l3", "INFO l4" } );
+    const auto info = openSyncOrFail( *session, file.path );
+    const auto search = runSearchOrFail( *session, info.id, "WARN" );
+
+    // A mark on line 0 that is not a match, then the union projection.
+    REQUIRE( session->addMarks( info.id, { 0_lnum } ).has_value() );
+    REQUIRE( session->setSearchVisibility( search, true, true, false ).has_value() );
+
+    const auto samples = session->filteredSamples( search, { 0, 1, 99 } );
+    REQUIRE( samples.has_value() );
+    REQUIRE( samples->size() == 2 );
+    REQUIRE( samples->at( 0 ).index == 0 );
+    REQUIRE( samples->at( 0 ).line == 0_lnum );
+    REQUIRE( ( samples->at( 0 ).flags & LineFlagMark ) != 0 );
+    REQUIRE( samples->at( 1 ).index == 1 );
+    REQUIRE( samples->at( 1 ).line == 1_lnum );
+    REQUIRE( ( samples->at( 1 ).flags & LineFlagMatch ) != 0 );
+}
+
+TEST_CASE( "API renderFilteredLines composes the projection window", "[api][projection]" )
+{
+    auto session = createSession();
+    const auto file = writeTempLogFile( { "INFO l0", "WARN l1", "INFO l2" } );
+    const auto info = openSyncOrFail( *session, file.path );
+    const auto search = runSearchOrFail( *session, info.id, "WARN" );
+
+    const auto palette = klogg::render::FramePalette{
+        klogg::Rgba{ 0x11, 0x22, 0x33, 0xff }, klogg::Rgba{ 0xaa, 0xbb, 0xcc, 0xff },
+        klogg::Rgba{ 0x55, 0x55, 0x55, 0xff }, klogg::Rgba{ 0xee, 0xee, 0xee, 0xff },
+        klogg::Rgba{ 0x00, 0x00, 0x88, 0xff },
+    };
+    ViewportOptions options;
+    options.searchStartIndex = 0_lnum;
+    options.searchEndIndex = 100_lnum;
+    options.palette = palette;
+
+    const auto frame = session->renderFilteredLines( search, 0, 10, options );
+    REQUIRE( frame.has_value() );
+    REQUIRE( frame->lines.size() == 1 );
+    // The row carries the source line, not the projection index, and the engine
+    // composed its chunks.
+    REQUIRE( frame->lines[ 0 ].lineNumber == 1_lnum );
+    REQUIRE( frame->lines[ 0 ].text.find( "WARN l1" ) != std::string::npos );
+    REQUIRE_FALSE( frame->lines[ 0 ].chunks.empty() );
+    REQUIRE( ( frame->lines[ 0 ].flags & LineFlagMatch ) != 0 );
+
+    // A window past the end of the projection is empty, not an error.
+    const auto empty = session->renderFilteredLines( search, 5, 10, options );
+    REQUIRE( empty.has_value() );
+    REQUIRE( empty->lines.empty() );
+}
+
 TEST_CASE( "API setSearchVisibility unions session marks into the filtered view",
            "[api][projection]" )
 {

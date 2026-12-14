@@ -18,6 +18,7 @@ const { resolveResources } = require('./paths.cjs');
 const { resolveUserDataDir } = require('./user-data.cjs');
 const {
   defaultDesktopSettings,
+  keepRunningWithoutWindows,
   loadDesktopSettings,
   saveDesktopSettings,
 } = require('./settings.cjs');
@@ -25,6 +26,7 @@ const { createServerManager, localServerUrl } = require('./server.cjs');
 const { registerFileDialogs } = require('./file-dialogs.cjs');
 const { buildWindowUrl, nextWindowId } = require('./window-url.cjs');
 const { loadWindowState, saveWindowState } = require('./window-state.cjs');
+const { fileArguments } = require('./cli-args.cjs');
 
 const userDataDir = resolveUserDataDir({
   isPackaged: app.isPackaged,
@@ -80,6 +82,8 @@ registerFileDialogs({
 // The main process can read the clipboard without the renderer's permission and
 // focus restrictions, which matters for the Ctrl+V "open from clipboard" action.
 ipcMain.handle('klogg:clipboard:read', () => clipboard.readText());
+// The renderer asks for the server token instead of reading it from its URL.
+ipcMain.handle('klogg:desktop:token', () => settings.token);
 
 const windows = new Map();
 const pendingFiles = [];
@@ -151,7 +155,10 @@ function defaultBounds() {
 }
 
 function tokenForWindow() {
-  return settings.serverMode ? settings.token : '';
+  // Every deployment is authenticated, loopback included: the token is what
+  // keeps a page the user merely visited from driving the local API (the
+  // server's Host checks are the second line of defence).
+  return settings.token;
 }
 
 function isLocalAppUrl(rawUrl) {
@@ -180,7 +187,7 @@ function externalServerAddress() {
     return '';
   }
   if (!settings.serverMode) {
-    return localBase;
+    return `${localBase}/?token=${encodeURIComponent(settings.token)}`;
   }
   let host = settings.listenAddress;
   if (host === '0.0.0.0' || host === '::') {
@@ -200,13 +207,22 @@ function localWindowUrl(windowId, file = '', url = '') {
   return buildWindowUrl(localBase, {
     windowId,
     file,
-    token: tokenForWindow(),
   });
 }
 
 function applyNavigationPolicy(win) {
   win.webContents.on('will-navigate', (event, url) => {
     if (!isLocalAppUrl(url)) {
+      event.preventDefault();
+    }
+  });
+  win.webContents.on('will-redirect', (event, url) => {
+    if (!isLocalAppUrl(url)) {
+      event.preventDefault();
+    }
+  });
+  win.webContents.on('will-frame-navigate', (event) => {
+    if (!isLocalAppUrl(event.url)) {
       event.preventDefault();
     }
   });
@@ -218,11 +234,7 @@ function applyNavigationPolicy(win) {
       const id = nextWindowId(winState);
       const target = new URL(url);
       target.searchParams.set('window', id);
-      if (settings.serverMode) {
-        target.searchParams.set('token', settings.token);
-      } else {
-        target.searchParams.delete('token');
-      }
+      target.searchParams.delete('token');
       createWindow({ id, url: target.toString() });
     }
     return { action: 'deny' };
@@ -328,28 +340,6 @@ function focusFirstWindow() {
   } else {
     createBlankWindow();
   }
-}
-
-function fileArguments(argv) {
-  const appPath = app.getAppPath();
-  const files = [];
-  for (let index = 1; index < argv.length; index += 1) {
-    const arg = argv[index];
-    if (!arg || arg.startsWith('-')) {
-      continue;
-    }
-    try {
-      if (path.resolve(arg) === path.resolve(appPath)) {
-        continue;
-      }
-    } catch {
-      // Keep non-path arguments out of the file list below.
-    }
-    if (arg !== '.') {
-      files.push(arg);
-    }
-  }
-  return files;
 }
 
 function trayTemplate() {
@@ -528,7 +518,7 @@ async function startServer() {
     : {
         listenAddress: '127.0.0.1',
         port: 0,
-        token: '',
+        token: settings.token,
         tempDir: settings.tempDir,
       };
 
@@ -555,7 +545,6 @@ async function restartServer() {
         await win.loadURL(
           buildWindowUrl(localBase, {
             windowId: id,
-            token: tokenForWindow(),
           }),
         );
       }
@@ -610,7 +599,7 @@ async function startApplication() {
   await startServer();
   createTray();
 
-  const files = fileArguments(process.argv);
+  const files = fileArguments(process.argv, { appPath: app.getAppPath() });
   if (files.length > 0) {
     pendingFiles.push(...files);
   }
@@ -632,7 +621,7 @@ async function startApplication() {
 
 if (gotSingleInstanceLock) {
   app.on('second-instance', (_event, argv) => {
-    const files = fileArguments(argv);
+    const files = fileArguments(argv, { appPath: app.getAppPath() });
     if (!serverReady) {
       pendingFiles.push(...files);
       return;
@@ -661,6 +650,11 @@ if (gotSingleInstanceLock) {
   });
 
   app.on('window-all-closed', () => {
+    // Server mode keeps the sidecar (and the tray) alive for remote clients;
+    // the tray's New Window brings a local window back.
+    if (keepRunningWithoutWindows(settings)) {
+      return;
+    }
     app.quit();
   });
 

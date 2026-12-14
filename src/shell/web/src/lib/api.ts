@@ -35,9 +35,21 @@ export class ApiClient {
   // Lines per request the server accepts; advertised by session.connect and used
   // to split bulk calls so a large selection is never silently truncated.
   maxLinesPerRequest = 10000;
+  // Every endpoint answers quickly; a hung request must not leave the UI waiting
+  // for ever (the search itself runs server-side and reports progress separately).
+  timeoutMs = 60000;
   private token = '';
 
   constructor(token = '') {
+    this.token = token;
+  }
+
+  /**
+   * Replaces the bearer token. The Electron shell hands the token to the page
+   * through the preload bridge instead of its URL, so the page resolves it
+   * before connecting; a browser keeps reading it from the query string.
+   */
+  setToken(token: string): void {
     this.token = token;
   }
 
@@ -48,12 +60,24 @@ export class ApiClient {
 
   async connect(name = 'web', role = 'human'): Promise<ClientInfo> {
     const info = await this.call<ClientInfo>('session.connect', { name, role });
-    this.clientId = info.clientId;
+    this.adoptClientId(info.clientId);
     const advertised = info.limits?.maxLinesPerRequest;
     if (typeof advertised === 'number' && Number.isFinite(advertised) && advertised > 0) {
       this.maxLinesPerRequest = Math.floor(advertised);
     }
     return info;
+  }
+
+  /**
+   * The server is the authority on the id: it echoes the effective client in
+   * every response and in `client.hello`. Following it keeps one identity when
+   * the server had to replace an unknown id, instead of minting an anonymous
+   * client per request.
+   */
+  adoptClientId(id: string): void {
+    if (id) {
+      this.clientId = id;
+    }
   }
 
   async call<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
@@ -65,11 +89,12 @@ export class ApiClient {
       headers['X-Klogg-Client-Id'] = this.clientId;
     }
 
-    const response = await fetch(`/api/${method}`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(params),
-    });
+    const response = await this.request(method, headers, JSON.stringify(params));
+
+    const echoed = response.headers.get('x-klogg-client-id');
+    if (echoed) {
+      this.adoptClientId(echoed);
+    }
 
     let envelope: RpcEnvelope<T>;
     try {
@@ -87,6 +112,57 @@ export class ApiClient {
       );
     }
     return envelope.value as T;
+  }
+
+  /** One POST with the shared timeout; a hang becomes a Timeout error. */
+  private async request(
+    method: string,
+    headers: Record<string, string>,
+    body: string,
+  ): Promise<Response> {
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer =
+      controller && this.timeoutMs > 0
+        ? setTimeout(() => controller.abort(), this.timeoutMs)
+        : null;
+    try {
+      return await fetch(`/api/${method}`, {
+        method: 'POST',
+        headers,
+        body,
+        signal: controller?.signal,
+      });
+    } catch (error) {
+      if (controller?.signal.aborted) {
+        throw new ApiError('Timeout', `${method} timed out after ${this.timeoutMs} ms`);
+      }
+      throw error;
+    } finally {
+      if (timer !== null) {
+        clearTimeout(timer);
+      }
+    }
+  }
+
+  /**
+   * Releases the server-side resources of this page without waiting for a
+   * response: called while the page unloads, where a normal request would be
+   * cancelled. The idle reaper covers a crash that never gets here.
+   */
+  disconnect(): void {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (this.token) {
+      headers.Authorization = `Bearer ${this.token}`;
+    }
+    if (this.clientId) {
+      headers['X-Klogg-Client-Id'] = this.clientId;
+    }
+    void fetch('/api/session.disconnect', {
+      method: 'POST',
+      headers,
+      body: '{}',
+      keepalive: true,
+    }).catch(() => {});
   }
 
   systemInfo(): Promise<Record<string, unknown>> {
@@ -230,6 +306,20 @@ export class ApiClient {
   }
 
   /**
+   * Sampled projection rows with their gutter flags, resolved by the server in
+   * one call (the density strip used to issue one lookup per sample).
+   */
+  filteredSamples(
+    searchId: number,
+    indices: number[],
+  ): Promise<{ samples: { index: number; line: number; flags: number }[] }> {
+    return this.call<{ samples: { index: number; line: number; flags: number }[] }>(
+      'search.filteredSamples',
+      { searchId, indices },
+    );
+  }
+
+  /**
    * Index in the search's filtered projection of the last row at or before a
    * source line; null when the projection does not cover that line.
    */
@@ -319,6 +409,44 @@ export class ApiClient {
       searchId,
       firstLine,
       visibleLines,
+      options,
+    });
+  }
+
+  /**
+   * Composed frame of an arbitrary set of source lines (the filtered view's
+   * rows). Returns the same text/chunks/flags the main viewport paints, so the
+   * search view never re-implements the highlight rules.
+   */
+  renderLines(
+    fileId: number,
+    searchId: number | null,
+    lines: number[],
+    options: Record<string, unknown>,
+  ): Promise<ViewportResult & { truncated?: boolean }> {
+    return this.call<ViewportResult & { truncated?: boolean }>('render.lines', {
+      fileId,
+      searchId,
+      lines,
+      options,
+    });
+  }
+
+  /**
+   * One window of a search projection, composed server-side: the server maps
+   * result indices to source lines and returns text, chunks and gutter flags in
+   * a single round trip.
+   */
+  renderFilteredLines(
+    searchId: number,
+    fromIndex: number,
+    count: number,
+    options: Record<string, unknown>,
+  ): Promise<ViewportResult> {
+    return this.call<ViewportResult>('render.filteredLines', {
+      searchId,
+      fromIndex,
+      count,
       options,
     });
   }

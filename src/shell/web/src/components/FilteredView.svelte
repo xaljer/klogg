@@ -6,20 +6,17 @@
   import type { SelectionSurface } from '../lib/selection/selection-surface';
   import type { SelectionRange, SelectionSnapshot } from '../lib/selection/types';
   import { selectionWord } from '../lib/selection/selection-word';
-  import { applyHighlightRules, compileRules } from '../lib/highlight-apply';
   import { createLineTextCache } from '../lib/line-text-cache';
 import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
-  import { colorLabelRanges } from '../lib/color-labels';
-  import { escapeRegExp } from '../lib/regex-escape';
   import { composeRowMarkup, type StyledRange, type TextRange } from '../lib/filtered-markup';
-  import { lineAnsiMode, type AnsiProcessing } from '../lib/ansi';
+  import { renderAnsiOption, type AnsiProcessing } from '../lib/ansi';
   import {
     type SelectionContextRequest,
     type SelectionPayload,
   } from '../lib/selection/payload';
   import { sortedIndexAtOrBefore, windowContains } from '../lib/selection/projection-window';
   import { toHtmlColor } from '../lib/highlighters';
-  import type { AnsiSegment, HighlightRule, LineData, QuickHighlighterDef } from '../lib/types';
+  import type { LineChunk, QuickHighlighterDef } from '../lib/types';
   import { LineFlagEvent, LineFlagMark, LineFlagMatch } from '../lib/types';
   import { textCells } from '../lib/viewport-cells';
   import {
@@ -35,7 +32,6 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
     type ScrollPlan,
     type WindowPolicy,
   } from '../lib/scroll-model';
-  import { createFlagWindowCache } from '../lib/flag-window';
   import { keepsWindow, planReload, type ReloadPlanInput } from '../lib/projection-reload';
   import { notify } from '../lib/notice';
   import type { Palette } from '../lib/theme';
@@ -44,10 +40,22 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
   export let api: ApiClient;
   export let fileId: number | null = null;
   export let searchId: number | null = null;
+  // Only the visible pane reads windows: a hidden tab keeps its state but stops
+  // asking the server for rows nobody can see.
+  export let active = true;
+  // The search behind this projection is still scanning: an empty projection
+  // says so instead of claiming there are no matches.
+  export let searching = false;
   export let visibility = 'marks-matches';
   export let pattern = '';
   export let regex = true;
   export let caseSensitive = false;
+  // Inclusive file-line bounds of the main search, for the same dimming the
+  // main view applies to rows outside the searched range.
+  export let searchFromLine: number | null = null;
+  export let searchToLine: number | null = null;
+  // Line count of the whole file, the fallback end of the search range.
+  export let fileTotalLines = 0;
   // Bumped when the projection's content or identity changes: reload the window.
   export let projectionRevision = 0;
   // Source line the reloaded projection should open at (-1 keeps the window).
@@ -69,13 +77,11 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
   // come from the same parser as the main view.
   export let ansiProcessing: AnsiProcessing = 'renderColors';
   export let highlightWord = '';
-  // Active highlight rules, applied here with the same ordering as the desktop
-  // engine so both panes color a line the same way.
-  export let highlightRules: HighlightRule[] = [];
-  // Colour labels are shared with the main view; they are composed here in the
-  // same order the core uses (after the search highlight, before the word hit).
-  export let quickDefs: QuickHighlighterDef[] = [];
+  // Colour labels are composed by the engine with the session's slot palette;
+  // only the words of each slot travel from here. The slot colours also tag the
+  // composed runs, so the row keeps the DOM class the label styling expects.
   export let quickWords: string[][] = [];
+  export let quickDefs: QuickHighlighterDef[] = [];
 
   const dispatch = createEventDispatcher<{
     selectLine: number;
@@ -92,16 +98,23 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
   $: fontBox = measureFont(fontSize, fontFamily);
   $: rowHeight = cellHeight(fontBox, lineHeight, dpr);
 
-  // Rows read around the first visible row: the floor keeps a short pane from
-  // re-reading on every row, the lead keeps rows above it for a small scroll
-  // back, and the cap stays inside the server's per-request limit.
-  const PROJECTION_POLICY: WindowPolicy = { lead: 8, overscan: 12, cap: 2000, floor: 200 };
-  const model = createScrollModel(PROJECTION_POLICY);
+  // Rows read around the first visible row. The engine composes every row of the
+  // window (highlight rules, search pattern, labels, ANSI, chunks), so the window
+  // is sized to what the pane paints plus a scroll margin instead of a large
+  // prefetch: 48 rows cost ~3.5 ms / 25 KB, a 200-row window costs ~12 ms / 105 KB
+  // for the same ~22 painted rows. Wrapped rows keep a larger window because the
+  // row heights are estimated from its text.
+  const PLAIN_POLICY: WindowPolicy = { lead: 10, overscan: 14, cap: 2000, floor: 48 };
+  const WRAP_POLICY: WindowPolicy = { lead: 12, overscan: 24, cap: 2000, floor: 96 };
+  const model = createScrollModel(PLAIN_POLICY);
+  $: model.setPolicy(wrap ? WRAP_POLICY : PLAIN_POLICY);
   let scroll: ScrollModelState = model.state;
 
   let total = 0;
   let loadedFrom = 0;
-  let rows: { num: number; text: string; segments: AnsiSegment[]; flags: number }[] = [];
+  // Rows as the engine composed them: the same text, chunks and gutter flags the
+  // main viewport paints, so both views show one highlight implementation.
+  let rows: { num: number; text: string; chunks: LineChunk[]; flags: number }[] = [];
   let allMarks: number[] = [];
   let loading = false;
   // The row this view paints as current. Unlike the pane's shared cursor it is
@@ -119,8 +132,7 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
   // not even when a read is dropped because nobody waits for it any more.
   let readsInFlight = 0;
 
-  // Gutter flags of the lines the current projection already answered.
-  const flagCache = createFlagWindowCache();
+  // Gutter flags now arrive with the composed rows, so there is no flag cache.
   let countSeq = 0;
   let columns = 80;
   let zoomAccumulator = 0;
@@ -287,13 +299,7 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
   $: renderCount = Math.max(1, Math.ceil(viewportHeight / Math.max(1, rowHeight)) + 2);
   $: rendered = rows.slice(renderStart, renderStart + renderCount);
 
-  // Recompiled whenever the rules change, not once per rendered row.
-  $: compiledRules = compileRules(highlightRules);
-
-  function ruleStyle(span: { fore: string; back: string } | null): string {
-    if (!span || (!span.fore && !span.back)) {
-      return '';
-    }
+  function chunkStyle(span: { start: number; end: number; fore: string; back: string }): string {
     const parts: string[] = [];
     if (span.fore) {
       parts.push(`color:${span.fore}`);
@@ -305,30 +311,45 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
   }
 
   // Svelte only re-renders the rows when a value used in the markup changes, so
-  // the label and ANSI state is passed in explicitly instead of being read from
-  // the component scope: both must show up as soon as they change.
+  // the word highlight is passed in explicitly instead of being read from the
+  // component scope: it must show up as soon as it changes.
   function highlight(
     text: string,
-    segments: AnsiSegment[],
+    chunks: LineChunk[],
     word: string,
-    slots: string[][],
-    defs: QuickHighlighterDef[],
     mode: AnsiProcessing,
+    colors: Palette,
+    slots: QuickHighlighterDef[],
   ): string {
-    const searchRanges: TextRange[] = [];
-    if (pattern) {
-      try {
-        const source = regex ? pattern : escapeRegExp(pattern);
-        const matcher = new RegExp(source, caseSensitive ? 'g' : 'gi');
-        for (const match of text.matchAll(matcher)) {
-          if (!match[0]) {
-            break;
-          }
-          const index = match.index ?? 0;
-          searchRanges.push({ start: index, end: index + match[0].length });
-        }
-      } catch {
-        // Invalid patterns fall back to the word highlight only.
+    // The engine already composed the highlight rules, ANSI colours, the search
+    // pattern and the colour labels into `chunks`; only the client-owned word
+    // hit is added here. Chunks that carry the palette's neutral colours (the
+    // plain text and background of a row) carry no style, so the row background
+    // (selection, mark, current line) still shows through.
+    const ruleRanges: StyledRange[] = [];
+    const defaultFore = toHtmlColor(colors.text);
+    const defaultBack = toHtmlColor(colors.base);
+    // A run painted with a slot's exact colours is that slot's label: the engine
+    // takes label colours from this palette only, so the pair identifies it.
+    const labelClasses = new Map<string, string>();
+    slots.forEach((def) => {
+      labelClasses.set(`${toHtmlColor(def.color)}|${toHtmlColor(def.backColor)}`, 'color-label');
+    });
+    for (const chunk of chunks ?? []) {
+      const fore = toHtmlColor(chunk.foreColor);
+      const back = toHtmlColor(chunk.backColor);
+      const span = {
+        start: chunk.start,
+        end: chunk.start + chunk.length,
+        fore: fore === defaultFore ? '' : fore,
+        back: back === defaultBack ? '' : back,
+      };
+      if (span.fore || span.back) {
+        ruleRanges.push({
+          ...span,
+          style: chunkStyle(span),
+          className: labelClasses.get(`${fore}|${back}`),
+        });
       }
     }
 
@@ -346,35 +367,16 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
       }
     }
 
-    const ruleRanges: StyledRange[] = applyHighlightRules(text, compiledRules).map((span) => ({
-      start: span.start,
-      end: span.end,
-      style: ruleStyle(span),
-    }));
-    const labelRanges: StyledRange[] = colorLabelRanges(slots, text, defs.length).map((range) => ({
-      start: range.start,
-      end: range.end,
-      style: labelStyle(defs, range.label),
-    }));
-
     return composeRowMarkup({
       text,
-      segments,
+      segments: [],
       wordRanges,
-      searchRanges,
+      searchRanges: [],
       ruleRanges,
-      labelRanges,
-      ansiColors: mode === 'renderColors',
+      labelRanges: [],
+      ansiColors: false,
       rawControls: mode === 'none',
     });
-  }
-
-  function labelStyle(defs: QuickHighlighterDef[], label: number): string {
-    const def = defs[label];
-    if (!def) {
-      return '';
-    }
-    return `color:${toHtmlColor(def.color)};background:${toHtmlColor(def.backColor)}`;
   }
 
   function updateColumns(): void {
@@ -498,9 +500,11 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
     for (let from = start; from <= end; from += pageSize) {
       const count = Math.min(pageSize, end - from + 1);
       const id = searchId;
-      const result = await api.searchMatches(id, from, count);
-      lines.push(...result.matches);
-      if (result.matches.length < count) {
+      // Row indices address the visibility projection (marks and matches), not
+      // the pure match array: map through the projection itself.
+      const result = await api.getFilteredLineNumbers(id, from, count);
+      lines.push(...result.lines);
+      if (result.lines.length < count) {
         break;
       }
     }
@@ -536,13 +540,38 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
     return plan.seq !== model.state.seq || searchId !== requestSearchId;
   }
 
-  let requestedAnsi: AnsiProcessing | null = null;
+  /**
+   * Everything the composed chunks depend on besides the row set itself: the
+   * engine applies the highlight rules, ANSI processing, search pattern and
+   * colour labels, so changing any of them changes the rows and is reloaded in
+   * place (the loaded window and its position stay).
+   */
+  let renderState = '';
+  $: renderState = [
+    pattern,
+    regex,
+    caseSensitive,
+    ansiProcessing,
+    searchFromLine,
+    searchToLine,
+    fileTotalLines,
+    JSON.stringify(quickWords),
+    palette.text,
+    palette.base,
+    palette.dimmed,
+    palette.matchFore,
+    palette.matchBack,
+  ].join('\u0000');
+  let requestedRenderState = '';
+  $: if (renderState !== requestedRenderState) {
+    requestedRenderState = renderState;
+    void reloadChunkWindow();
+  }
 
   // A settings change has to repaint the rows already on screen: re-read the
-  // loaded window in the new mode instead of waiting for the next scroll. The
-  // invalidate also drops a read that would land with the old mode.
-  async function reloadAnsiWindow(): Promise<void> {
-    requestedAnsi = ansiProcessing;
+  // loaded window in the new composition instead of waiting for the next scroll.
+  // The invalidate also drops a read that would land with the old state.
+  async function reloadChunkWindow(): Promise<void> {
     if (fileId === null || total <= 0) {
       return;
     }
@@ -550,6 +579,46 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
     model.invalidate();
     sync();
     await seekTo(target);
+  }
+
+  /**
+   * Everything the composed rows depend on. The engine owns the highlight rules,
+   * ANSI processing, search-pattern colours and colour labels, so changing any
+   * of them changes the chunks and has to reload the window (the session pushes
+   * the rule state; `projectionRevision` covers it).
+   */
+  function renderOptions(): Record<string, unknown> {
+    const options: Record<string, unknown> = {
+      // The rows are laid out here (CSS wrap, own column window), so the engine
+      // returns whole-line chunks.
+      wrapColumns: 0,
+      firstColumn: 0,
+      visibleColumns: 1_000_000_000,
+      searchStartIndex: searchFromLine ?? 0,
+      searchEndIndex:
+        searchToLine !== null ? searchToLine + 1 : Math.max(1, fileTotalLines),
+      firstDisplayLineNumber: 1,
+      ansiProcessing: renderAnsiOption(ansiProcessing),
+      palette: {
+        text: palette.text,
+        base: palette.base,
+        dimmedText: palette.dimmed,
+        selectionText: palette.selectionText,
+        selectionBack: palette.selectionBack,
+      },
+      quickHighlighterWords: quickWords,
+    };
+    if (pattern) {
+      options.patternHighlight = {
+        pattern,
+        caseSensitive,
+        useRegex: regex,
+        variateColors: false,
+        foreColor: palette.matchFore,
+        backColor: palette.matchBack,
+      };
+    }
+    return options;
   }
 
   /** Reads one planned window and hands it to the model; false when it is stale. */
@@ -561,53 +630,27 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
       return false;
     }
     const requestSearchId = searchId;
-    const scope = flagScope();
-    const ansi = lineAnsiMode(ansiProcessing);
-    flagCache.sync(scope);
+    const options = renderOptions();
     readsInFlight += 1;
     loading = true;
     try {
-      const lines =
+      // One call composes the window: the server maps result indices to source
+      // lines, fetches the text and flags and runs the same highlight
+      // composition as the main viewport.
+      const frame =
         searchId === null
-          ? (await api.call<{ lines: LineData[] }>('lines.getBatch', {
-              fileId,
-              lines: allMarks.slice(from, from + count),
-              ansi,
-            })).lines
-          : (await api.call<{ lines: LineData[] }>('search.filteredLines', {
-              searchId,
-              fromIndex: from,
-              count,
-              ansi,
-            })).lines;
+          ? await api.renderLines(fileId, null, allMarks.slice(from, from + count), options)
+          : await api.renderFilteredLines(searchId, from, count, options);
       if (isStale(plan, requestSearchId)) {
         return false;
       }
-      const numbers = lines.map((line) => line.num);
-      const uncached = flagCache.missing(numbers);
-      if (uncached.length) {
-        try {
-          const flagResult = await api.call<{ flags: number[] }>('flags.getBatch', {
-            fileId,
-            searchId,
-            lines: uncached,
-          });
-          flagCache.remember(scope, uncached, flagResult.flags);
-        } catch (flagError) {
-          if (!isStale(plan, requestSearchId)) {
-            notify.internal(flagError, 'filtered.flags');
-          }
-        }
-      }
-      if (isStale(plan, requestSearchId)) {
-        return false;
-      }
+      const lines = frame.lines;
       loadedFrom = from;
       rows = lines.map((line) => ({
-        num: line.num,
+        num: line.lineNumber,
         text: line.text,
-        segments: line.segments ?? [],
-        flags: flagCache.get(line.num),
+        chunks: line.chunks ?? [],
+        flags: line.flags,
       }));
       rowTextCache.setWindow(from, rows.map((row) => row.text));
       if (rows.length === 0) {
@@ -810,11 +853,6 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
         loading = false;
       }
     }
-  }
-
-  /** The state a line's flags were read from; another one drops the cache. */
-  function flagScope(): string {
-    return `${fileId}:${searchId}:${projectionRevision}`;
   }
 
   /**
@@ -1287,7 +1325,9 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
 
   onMount(() => {
     resizeObserver = new ResizeObserver(() => {
-      if (!scrollEl) {
+      // Hidden panes measure 0: the reactive activation block re-measures when
+      // the tab becomes visible again.
+      if (!scrollEl || !active) {
         return;
       }
       viewportHeight = scrollEl.clientHeight;
@@ -1362,17 +1402,23 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
     };
   });
 
-  $: if (ansiProcessing !== requestedAnsi) {
-    void reloadAnsiWindow();
-  }
-
   $: {
     void fileId;
     void searchId;
     void visibility;
     void projectionRevision;
     void displayLimit;
-    void loadCount();
+    if (active) {
+      // A hidden pane keeps the rows it has; becoming visible re-reads the
+      // window with the current size, colours and highlight state.
+      if (scrollEl) {
+        viewportHeight = scrollEl.clientHeight;
+        updateColumns();
+        model.setVisible(visibleRows());
+        sync();
+      }
+      void loadCount();
+    }
   }
 </script>
 
@@ -1389,6 +1435,8 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
     >
       {#if loading && rows.length === 0}
         <div class="filtered-empty">{$t('common.loading')}</div>
+      {:else if total === 0 && searching}
+        <div class="filtered-empty">{$t('filter.searching')}</div>
       {:else if total === 0}
         <div class="filtered-empty">
           {searchId === null
@@ -1428,11 +1476,11 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
             {/if}
             <span class="filtered-text">{@html highlight(
                 row.text,
-                row.segments,
+                row.chunks,
                 highlightWord,
-                quickWords,
-                quickDefs,
                 ansiProcessing,
+                palette,
+                quickDefs,
               )}</span>
           </div>
         {/each}
@@ -1440,6 +1488,7 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
     </div>
     <Minimap
       {api}
+      {active}
       {fileId}
       searchId={searchId}
       total={total}

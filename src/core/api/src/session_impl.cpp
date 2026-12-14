@@ -693,6 +693,25 @@ nlohmann::json jsonObject( const nlohmann::json& value )
     return value.is_object() ? value : nlohmann::json::object();
 }
 
+ViewportResult toViewportResult( klogg::render::Frame&& frame )
+{
+    ViewportResult result;
+    result.lines.reserve( frame.lines.size() );
+    for ( auto& line : frame.lines ) {
+        ViewportLine viewportLine;
+        viewportLine.text = std::move( line.displayText );
+        viewportLine.parts = std::move( line.parts );
+        viewportLine.chunks = std::move( line.chunks );
+        viewportLine.lineNumber = line.lineNumber;
+        viewportLine.displayLineNumber = line.displayLineNumber;
+        viewportLine.flags = line.flagBits;
+        viewportLine.foreColor = line.foreColor;
+        viewportLine.backColor = line.backColor;
+        result.lines.push_back( std::move( viewportLine ) );
+    }
+    return result;
+}
+
 } // namespace
 
 std::shared_ptr<EngineContext::FileEntry> EngineContext::findFile( FileId id ) const
@@ -1738,8 +1757,9 @@ Result<std::vector<LineNumber>> EngineContext::searchMatches( SearchId id, uint6
     }
 
     std::vector<LineNumber> matches;
-    // One array snapshot for the whole batch: the union projection is bounded
-    // by the pure-match count (B5a coupling note)
+    // Match indexing must not see the visibility projection: with marks or
+    // events enabled the union array has more rows, and a match index would
+    // silently address a mark instead of a match.
     const auto token = ( *filteredData )->readToken();
     const auto nbMatches = token.getNbMatches().get();
     if ( from >= nbMatches ) {
@@ -1749,7 +1769,7 @@ Result<std::vector<LineNumber>> EngineContext::searchMatches( SearchId id, uint6
     const auto end = std::min( from + count, nbMatches );
     matches.reserve( end - from );
     for ( auto index = from; index < end; ++index ) {
-        matches.push_back( token.getMatchingLineNumber(
+        matches.push_back( token.getMatchLineNumber(
             LineNumber( static_cast<LineNumber::UnderlyingType>( index ) ) ) );
     }
     return matches;
@@ -1774,10 +1794,10 @@ Result<std::optional<uint64_t>> EngineContext::searchMatchIndex( SearchId id,
         return std::optional<uint64_t>{};
     }
 
-    // getLineIndexNumber is rank(line)-1 clamped at 0 (rank counts matches
-    // <= line), i.e. the index of the greatest match at or before `line`
-    const auto indexBefore = token.getLineIndexNumber( line ).get();
-    const auto lineAtIndex = token.getMatchingLineNumber(
+    // Match indices come from the match array, not the visibility projection:
+    // rank() over the union would count marks and events as matches.
+    const auto indexBefore = token.getMatchIndex( line ).get();
+    const auto lineAtIndex = token.getMatchLineNumber(
         LineNumber( static_cast<LineNumber::UnderlyingType>( indexBefore ) ) );
 
     uint64_t index;
@@ -1870,6 +1890,54 @@ EngineContext::filteredLineNumbers( SearchId id, uint64_t fromIndex, uint32_t co
     for ( uint64_t i = 0; i < clampedCount; ++i ) {
         result.push_back( token.getMatchingLineNumber(
             LineNumber( static_cast<LineNumber::UnderlyingType>( fromIndex + i ) ) ) );
+    }
+    return result;
+}
+
+Result<std::vector<FilteredSample>>
+EngineContext::filteredSamples( SearchId id, const std::vector<uint64_t>& indices ) const
+{
+    const auto [ fileEntry, entry ] = findSearchEntry( id );
+    if ( !entry ) {
+        return tl::make_unexpected(
+            Error{ ErrorCode::InvalidSearchId, "unknown search id: " + std::to_string( id ) } );
+    }
+    const auto filteredData = searchFilteredData( *entry, id );
+    if ( !filteredData ) {
+        return tl::make_unexpected( filteredData.error() );
+    }
+
+    std::vector<uint64_t> keptIndices;
+    std::vector<LineNumber> lines;
+    keptIndices.reserve( indices.size() );
+    lines.reserve( indices.size() );
+    {
+        // One snapshot for the mapping, so the indices and their lines agree.
+        const auto token = ( *filteredData )->readToken();
+        const auto nbLines = token.getNbLine().get();
+        for ( const auto index : indices ) {
+            if ( index >= nbLines ) {
+                continue;
+            }
+            lines.push_back( token.getMatchingLineNumber(
+                LineNumber( static_cast<LineNumber::UnderlyingType>( index ) ) ) );
+            keptIndices.push_back( index );
+        }
+    }
+
+    auto flags = lineFlagsBatch( fileEntry->info.id, id, lines );
+    if ( !flags ) {
+        return tl::make_unexpected( flags.error() );
+    }
+
+    std::vector<FilteredSample> result;
+    result.reserve( lines.size() );
+    for ( std::size_t i = 0; i < lines.size(); ++i ) {
+        FilteredSample sample;
+        sample.index = keptIndices[ i ];
+        sample.line = lines[ i ];
+        sample.flags = i < flags->size() ? ( *flags )[ i ] : uint8_t{ 0 };
+        result.push_back( sample );
     }
     return result;
 }
@@ -2249,22 +2317,110 @@ Result<ViewportResult> EngineContext::renderViewport( FileId id, std::optional<S
     frameInput.palette = options.palette;
 
     auto frame = klogg::render::composeFrame( std::move( frameInput ) );
+    return toViewportResult( std::move( frame ) );
+}
 
-    result.lines.reserve( frame.lines.size() );
-    for ( auto& line : frame.lines ) {
-        ViewportLine viewportLine;
-        viewportLine.text = std::move( line.displayText );
-        viewportLine.parts = std::move( line.parts );
-        viewportLine.chunks = std::move( line.chunks );
-        viewportLine.lineNumber = line.lineNumber;
-        viewportLine.displayLineNumber = line.displayLineNumber;
-        viewportLine.flags = line.flagBits;
-        viewportLine.foreColor = line.foreColor;
-        viewportLine.backColor = line.backColor;
-        result.lines.push_back( std::move( viewportLine ) );
+Result<ViewportResult> EngineContext::renderLines( FileId id, std::optional<SearchId> searchId,
+                                                   const std::vector<LineNumber>& lines,
+                                                   const ViewportOptions& options ) const
+{
+    KLOGG_TRACE_SCOPE( "engine", "EngineContext::renderLines" );
+
+    ViewportResult result;
+    if ( lines.empty() ) {
+        return result;
     }
 
-    return result;
+    const auto fileEntry = findFile( id );
+    if ( !fileEntry || !fileEntry->logData ) {
+        return tl::make_unexpected(
+            Error{ ErrorCode::FileNotOpen, "unknown file id: " + std::to_string( id ) } );
+    }
+    const auto nbLines = fileEntry->logData->getNbLine().get();
+
+    auto fetched = getLinesBatch( id, lines, AnsiMode::Raw );
+    if ( !fetched ) {
+        return tl::make_unexpected( fetched.error() );
+    }
+
+    auto flags = lineFlagsBatch( id, searchId, lines );
+    if ( !flags ) {
+        return tl::make_unexpected( flags.error() );
+    }
+
+    const auto highlightState = loadPaintHighlights( &paintHighlights );
+
+    klogg::render::FrameInput frameInput;
+    frameInput.lines.reserve( lines.size() );
+    for ( std::size_t i = 0; i < lines.size(); ++i ) {
+        // A line past the end of the file (a projection that outran a truncated
+        // file) contributes an empty row instead of the engine's padding
+        const bool inFile = lines[ i ].get() < nbLines;
+        frameInput.lines.push_back(
+            inFile && i < fetched->size() ? std::move( ( *fetched )[ i ].text ) : std::string{} );
+    }
+
+    frameInput.lineFlags = std::move( *flags );
+    frameInput.lineFlags.resize( lines.size(), 0 );
+    frameInput.viewLines = lines;
+    frameInput.firstLine = lines.front();
+    frameInput.firstDisplayLineNumber = options.firstDisplayLineNumber;
+    frameInput.searchStartIndex = options.searchStartIndex;
+    frameInput.searchEndIndex = options.searchEndIndex;
+    frameInput.highlighterSet = highlightState ? &highlightState->activeSet : nullptr;
+    frameInput.ansiProcessing = options.ansiProcessing;
+    frameInput.patternHighlight = options.patternHighlight;
+    frameInput.quickFind = options.quickFind;
+    frameInput.quickHighlighters
+        = quickHighlighterSlots( highlightState, options.quickHighlighterWords );
+    frameInput.selectionPortions = options.selectionPortions;
+    // A consumer of an explicit line set lays its rows out itself (the filtered
+    // view wraps in CSS), so the chunks address the whole line and no wrapping
+    // happens here.
+    frameInput.wrapColumns = 0_lcol;
+    frameInput.firstColumn = 0_lcol;
+    frameInput.visibleColumns = kFullLineWindow;
+    frameInput.palette = options.palette;
+
+    auto frame = klogg::render::composeFrame( std::move( frameInput ) );
+    return toViewportResult( std::move( frame ) );
+}
+
+Result<ViewportResult> EngineContext::renderFilteredLines( SearchId id, uint64_t fromIndex,
+                                                           uint32_t count,
+                                                           const ViewportOptions& options ) const
+{
+    KLOGG_TRACE_SCOPE( "engine", "EngineContext::renderFilteredLines" );
+
+    const auto [ fileEntry, entry ] = findSearchEntry( id );
+    if ( !entry ) {
+        return tl::make_unexpected(
+            Error{ ErrorCode::InvalidSearchId, "unknown search id: " + std::to_string( id ) } );
+    }
+    const auto filteredData = searchFilteredData( *entry, id );
+    if ( !filteredData ) {
+        return tl::make_unexpected( filteredData.error() );
+    }
+
+    // Result rows are projection indices, not file lines: resolve one window of
+    // them under a single snapshot, then compose the same way the main view
+    // does. One request per frame replaces the client-side index mapping.
+    std::vector<LineNumber> sourceLines;
+    {
+        const auto token = ( *filteredData )->readToken();
+        const auto nbLines = token.getNbLine().get();
+        if ( fromIndex >= nbLines || count == 0 ) {
+            return ViewportResult{};
+        }
+        const auto clampedCount = std::min<uint64_t>( count, nbLines - fromIndex );
+        sourceLines.reserve( clampedCount );
+        for ( uint64_t i = 0; i < clampedCount; ++i ) {
+            sourceLines.push_back( token.getMatchingLineNumber(
+                LineNumber( static_cast<LineNumber::UnderlyingType>( fromIndex + i ) ) ) );
+        }
+    }
+
+    return renderLines( fileEntry->info.id, id, sourceLines, options );
 }
 
 Result<RenderedHtml> EngineContext::renderLinesHtml( FileId id, std::optional<SearchId> searchId,

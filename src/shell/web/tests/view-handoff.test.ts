@@ -78,6 +78,26 @@ test('malformed session values are ignored one by one', () => {
   assert.equal(handoff, null);
 });
 
+test('the context window travels with the view handoff', () => {
+  const handoff = viewHandoffState(
+    session({ searchContextMode: 'around', searchContextCount: 12 }),
+  );
+  assert.equal(handoff?.contextMode, 'around');
+  assert.equal(handoff?.contextCount, 12);
+  const url = applyViewHandoff(new URL('http://host/?file=a.log'), handoff);
+  assert.equal(readViewHandoff(url.search)?.contextMode, 'around');
+  assert.equal(readViewHandoff(url.search)?.contextCount, 12);
+});
+
+test('malformed context handoff values are dropped', () => {
+  const handoff = viewHandoffState(
+    session({ searchContextMode: 'sideways', searchContextCount: 1001 }),
+  );
+  assert.equal(handoff?.contextMode, undefined);
+  assert.equal(handoff?.contextCount, undefined);
+  assert.equal(readViewHandoff('?contextMode=sideways&contextCount=1001'), null);
+});
+
 test('a line 0 is a real top position, not a missing value', () => {
   const handoff = viewHandoffState(session({ firstLine: 0 }));
   assert.equal(handoff?.line, 0);

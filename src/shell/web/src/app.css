@@ -819,6 +819,18 @@ select optgroup {
   pointer-events: none;
 }
 
+.selected-lines-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+}
+
+.selected-line-overlay-row {
+  position: absolute;
+  background: color-mix(in srgb, var(--multi-selection-bg) 38%, transparent);
+}
+
 /* A double clicked word outranks every other highlight, like a selection does in
    the desktop view: the overlay paints its own text so a colour label or a
    search match underneath never shows through. The search view's word span uses
@@ -1195,6 +1207,205 @@ select optgroup {
   display: none;
 }
 
+.search-options {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 2px;
+}
+
+.search-options .toggle {
+  min-width: 26px;
+  padding: 0 4px;
+}
+
+.search-context {
+  display: inline-flex;
+  flex: 0 0 64px;
+  width: 64px;
+  height: 24px;
+}
+
+.search-context-trigger {
+  width: 100%;
+  height: 24px;
+  padding: 0 4px;
+  justify-content: center;
+  overflow: hidden;
+  font-size: 11px;
+  line-height: 1;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.search-context-trigger.active {
+  border-color: var(--accent-border);
+  background: var(--accent-bg);
+  color: var(--accent-text);
+}
+
+.search-context-trigger.active:hover:not(:disabled) {
+  background: var(--accent-hover);
+  color: var(--accent-text);
+}
+
+.search-context-trigger.is-open:not(.active) {
+  background: var(--overlay);
+  color: var(--text);
+}
+
+.search-context-trigger:focus-visible {
+  outline: 1px solid var(--blue);
+  outline-offset: 1px;
+}
+
+.search-context-popover {
+  position: fixed;
+  z-index: 100;
+  width: 176px;
+  padding: 6px 4px 4px;
+  border: 1px solid var(--overlay);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--bg) 84%, transparent);
+  box-shadow: 0 4px 14px var(--shadow-color);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateY(4px);
+  transition: opacity 120ms ease, transform 120ms ease, visibility 120ms;
+}
+
+.search-context-popover.open {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translateY(0);
+}
+
+.search-context-hint {
+  padding: 0 4px 4px;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+.search-context-wheels {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.search-context-wheels::before {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  z-index: 1;
+  width: 1px;
+  background: var(--overlay);
+  content: '';
+  pointer-events: none;
+}
+
+.search-context-column {
+  min-width: 0;
+}
+
+.search-context-wheel {
+  display: flex;
+  height: 112px;
+  flex-direction: column;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-snap-type: y mandatory;
+  scrollbar-width: none;
+  outline: none;
+}
+
+.search-context-wheel::-webkit-scrollbar {
+  display: none;
+}
+
+.search-context-wheel:focus-visible {
+  outline: 1px solid var(--blue);
+  outline-offset: -1px;
+  border-radius: 4px;
+}
+
+.search-context-spacer {
+  flex: 0 0 42px;
+  height: 42px;
+  pointer-events: none;
+}
+
+.search-context-option {
+  flex: 0 0 28px;
+  width: calc(100% - 6px);
+  height: 28px;
+  margin: 0 3px;
+  padding: 0 4px;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  outline: none;
+  background: transparent;
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  scroll-snap-align: center;
+  scroll-snap-stop: always;
+  user-select: none;
+  transition: color 80ms ease, background-color 80ms ease, border-color 80ms ease;
+}
+
+.search-context-option:hover:not(:disabled) {
+  background: var(--overlay);
+  color: var(--text);
+}
+
+.search-context-option.selected {
+  border-color: var(--accent-border);
+  background: var(--accent-bg);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.search-context-option.selected:hover:not(:disabled) {
+  background: var(--accent-hover);
+  color: var(--accent-text);
+}
+
+.search-context-count-column .search-context-option {
+  font-family: 'Cascadia Mono', Consolas, monospace;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 400;
+}
+
+.search-context-count-column .search-context-option.selected {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.search-context-popover.is-none .search-context-count-column .search-context-option.selected {
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.search-context-popover.is-none .search-context-count-column .search-context-option.selected:hover {
+  background: var(--overlay);
+  color: var(--text);
+}
+
 .search-combo {
   position: relative;
   display: flex;
@@ -1227,14 +1438,13 @@ select optgroup {
   background: var(--overlay);
 }
 
-.chip-toggle {
+.live-toggle {
   height: 24px;
   font-size: 11px;
 }
 
-/* Chip mode and live refresh are stateful toggles, so their active state has to
-   be visible at a glance. */
-.chip-toggle.active {
+/* Live refresh is a stateful toggle, so its active state has to be visible at a glance. */
+.live-toggle.active {
   border-color: var(--accent-border);
   background: var(--accent-bg);
   color: var(--accent-text);
@@ -1420,9 +1630,10 @@ button.search-chip-label {
 }
 
 .search-info {
-  min-width: 110px;
+  min-width: 0;
   color: var(--muted);
   font-size: 11px;
+  font-variant-numeric: tabular-nums;
   text-align: right;
   white-space: nowrap;
 }
@@ -1430,12 +1641,12 @@ button.search-chip-label {
 .search-match-nav {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 1px;
   flex: 0 0 auto;
 }
 
 .search-match-nav .search-info {
-  margin-left: 3px;
+  margin-left: 2px;
 }
 
 .progress {

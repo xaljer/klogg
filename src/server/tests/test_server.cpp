@@ -859,3 +859,73 @@ TEST_CASE( "server: idle reaper leaves HTTP-only clients alone", "[server]" )
     const auto owned = post( *client, "file.close", { { "fileId", fileId } }, clientId );
     REQUIRE( owned.status == 200 );
 }
+
+TEST_CASE( "server: context rows can be set and replaced without rescanning", "[server]" )
+{
+    TempDir directory;
+    const auto logPath = directory.path / "context.log";
+    {
+        std::ofstream output( logPath );
+        REQUIRE( output.is_open() );
+        output << "zero\nmatch one\ntwo\nthree\nmatch four\nfive\nsix\nseven\nmatch eight\nnine\n";
+    }
+
+    TestServer testServer;
+    auto client = makeClient( testServer.port );
+    const auto clientId = connectClient( *client );
+    const auto fileId = openFile( *client, clientId, logPath );
+
+    const auto rejected = post( *client, "search.run",
+                                { { "fileId", fileId },
+                                  { "params", { { "pattern", "match" },
+                                                { "contextBefore", -1 } } } },
+                                clientId );
+    REQUIRE( rejected.status == 400 );
+    REQUIRE( rejected.body[ "error" ][ "code" ] == "InvalidRequest" );
+
+    const auto search = post( *client, "search.run",
+                              { { "fileId", fileId },
+                                { "params", { { "pattern", "match" },
+                                              { "contextBefore", 1 },
+                                              { "contextAfter", 1 } } } },
+                              clientId );
+    REQUIRE( search.status == 200 );
+    const auto searchId = search.body[ "value" ][ "searchId" ].get<api::SearchId>();
+    waitForSearch( *client, clientId, searchId );
+
+    const auto count
+        = post( *client, "search.filteredLineCount", { { "searchId", searchId } }, clientId );
+    REQUIRE( count.status == 200 );
+    REQUIRE( count.body[ "value" ][ "lineCount" ] == 9 );
+    const auto matches
+        = post( *client, "search.matches",
+                { { "searchId", searchId }, { "from", 0 }, { "count", 20 } }, clientId );
+    REQUIRE( matches.status == 200 );
+    REQUIRE( matches.body[ "value" ][ "matches" ].size() == 3 );
+
+    const auto flags
+        = post( *client, "flags.get",
+                { { "fileId", fileId }, { "searchId", searchId }, { "from", 0 }, { "count", 2 } },
+                clientId );
+    REQUIRE( flags.status == 200 );
+    REQUIRE( ( flags.body[ "value" ][ "flags" ][ 0 ].get<int>() & 2 ) == 0 );
+    REQUIRE( ( flags.body[ "value" ][ "flags" ][ 1 ].get<int>() & 2 ) != 0 );
+
+    const auto changed = post( *client, "search.setContext",
+                               { { "searchId", searchId }, { "before", 0 }, { "after", 0 } },
+                               clientId );
+    REQUIRE( changed.status == 200 );
+    REQUIRE( changed.body[ "value" ][ "lineCount" ] == 3 );
+
+    const auto other = connectClient( *client, "ai" );
+    const auto forbidden
+        = post( *client, "search.setContext",
+                { { "searchId", searchId }, { "before", 1 }, { "after", 1 } }, other );
+    REQUIRE( forbidden.status == 403 );
+
+    const auto tooLarge
+        = post( *client, "search.setContext",
+                { { "searchId", searchId }, { "before", 1001 }, { "after", 0 } }, clientId );
+    REQUIRE( tooLarge.status == 400 );
+    REQUIRE( tooLarge.body[ "error" ][ "code" ] == "InvalidRequest" );
+}

@@ -920,6 +920,18 @@
       return;
     }
 
+    if (
+      (event.ctrlKey || event.metaKey) &&
+      !event.altKey &&
+      !event.shiftKey &&
+      event.key.toLowerCase() === 'c' &&
+      activePane?.hasRowSelection?.()
+    ) {
+      event.preventDefault();
+      activePane?.copyRowSelection?.();
+      return;
+    }
+
     const matches = (action: string): boolean =>
       (settings.shortcuts[action] ?? []).some(
         (combo) => combo.length > 0 && matchesShortcut(event, combo),
@@ -1311,6 +1323,7 @@
           searchHistoryLimit={settings.searchHistoryLimit}
           autoRunSearch={settings.autoRunSearch}
           defaultLiveSearch={settings.liveSearch}
+          defaultChipMode={settings.chipMode}
           recorderCommands={recorderCommands}
           recorderBindings={recorderBindings}
           initialRecorderCommand={tab.recorderCommand ?? ''}

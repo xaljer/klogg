@@ -17,7 +17,11 @@
  *   searchCase    1 | 0
  *   searchRegex   1 | 0
  *   searchInvert  1 | 0
+ *   contextMode   none | before | after | around
+ *   contextCount  0..1000
  */
+
+import type { SearchContextMode } from './search-context.ts';
 
 export const VIEW_HANDOFF_PARAMS = [
   'line',
@@ -28,6 +32,8 @@ export const VIEW_HANDOFF_PARAMS = [
   'searchCase',
   'searchRegex',
   'searchInvert',
+  'contextMode',
+  'contextCount',
 ] as const;
 
 export const VIEW_VISIBILITIES = [
@@ -49,7 +55,11 @@ export interface ViewHandoffState {
   searchCase?: boolean;
   searchRegex?: boolean;
   searchInvert?: boolean;
+  contextMode?: SearchContextMode;
+  contextCount?: number;
 }
+
+const CONTEXT_MODES: readonly SearchContextMode[] = ['none', 'before', 'after', 'around'];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
@@ -119,6 +129,17 @@ export function viewHandoffState(
   if (typeof session.searchInvert === 'boolean') {
     state.searchInvert = session.searchInvert;
   }
+  if (CONTEXT_MODES.includes(session.searchContextMode as SearchContextMode)) {
+    state.contextMode = session.searchContextMode as SearchContextMode;
+  }
+  if (
+    typeof session.searchContextCount === 'number' &&
+    Number.isSafeInteger(session.searchContextCount) &&
+    session.searchContextCount >= 0 &&
+    session.searchContextCount <= 1000
+  ) {
+    state.contextCount = session.searchContextCount;
+  }
   return Object.keys(state).length > 0 ? state : null;
 }
 
@@ -151,6 +172,12 @@ export function applyViewHandoff(url: URL, state: ViewHandoffState | null): URL 
   }
   if (state.searchInvert !== undefined) {
     url.searchParams.set('searchInvert', state.searchInvert ? '1' : '0');
+  }
+  if (state.contextMode !== undefined) {
+    url.searchParams.set('contextMode', state.contextMode);
+  }
+  if (state.contextCount !== undefined) {
+    url.searchParams.set('contextCount', String(state.contextCount));
   }
   return url;
 }
@@ -205,6 +232,17 @@ export function readViewHandoff(search: string): ViewHandoffState | null {
   const searchInvert = booleanParam(params.get('searchInvert'));
   if (searchInvert !== null) {
     state.searchInvert = searchInvert;
+  }
+  const contextMode = params.get('contextMode');
+  if (contextMode && CONTEXT_MODES.includes(contextMode as SearchContextMode)) {
+    state.contextMode = contextMode as SearchContextMode;
+  }
+  const contextCount = params.get('contextCount');
+  if (contextCount !== null && /^\d+$/.test(contextCount)) {
+    const value = Number(contextCount);
+    if (Number.isSafeInteger(value) && value <= 1000) {
+      state.contextCount = value;
+    }
   }
   return Object.keys(state).length > 0 ? state : null;
 }

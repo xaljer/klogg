@@ -244,6 +244,8 @@ export class ApiClient {
       fromLine?: number | null;
       toLine?: number | null;
       maxResults?: number | null;
+      contextBefore?: number;
+      contextAfter?: number;
     },
   ): Promise<{ searchId: number }> {
     return this.call<{ searchId: number }>('search.run', { fileId, params });
@@ -251,6 +253,18 @@ export class ApiClient {
 
   extendSearch(searchId: number, toLine: number): Promise<void> {
     return this.call<void>('search.extend', { searchId, toLine });
+  }
+
+  setSearchContext(
+    searchId: number,
+    before: number,
+    after: number,
+  ): Promise<{ lineCount: number }> {
+    return this.call<{ lineCount: number }>('search.setContext', {
+      searchId,
+      before,
+      after,
+    });
   }
 
   setHighlighters(rules: HighlightRule[]): Promise<void> {

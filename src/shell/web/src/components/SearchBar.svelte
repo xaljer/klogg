@@ -2,6 +2,8 @@
   import { createEventDispatcher, onMount, tick } from 'svelte';
   import { t } from '../lib/i18n';
   import type { SearchChip } from '../lib/types';
+  import { normalizeContextCount, type SearchContextMode } from '../lib/search-context';
+  import SearchContextControl from './SearchContextControl.svelte';
   import SearchHistoryPanel from './SearchHistoryPanel.svelte';
 
   export let visibility = 'marks-matches';
@@ -20,6 +22,8 @@
   export let chipMode = false;
   export let chips: SearchChip[] = [];
   export let liveSearch = true;
+  export let contextMode: SearchContextMode = 'none';
+  export let contextCount = 0;
 
   const dispatch = createEventDispatcher<{
     run: void;
@@ -30,11 +34,11 @@
     historyRemove: string;
     historyPick: string;
     historyRefresh: void;
-    chipModeChange: boolean;
     liveSearchChange: boolean;
     chipAdd: { text: string; negate: boolean };
     chipRemove: number;
     chipEdit: { index: number; text: string };
+    contextChange: { mode: SearchContextMode; count: number };
     prevMatch: void;
     nextMatch: void;
   }>();
@@ -166,6 +170,14 @@
     chipInput = '';
     chipNegate = false;
   }
+
+  function contextChanged(
+    event: CustomEvent<{ mode: SearchContextMode; count: number }>,
+  ): void {
+    contextMode = event.detail.mode;
+    contextCount = normalizeContextCount(event.detail.count);
+    dispatch('contextChange', { mode: contextMode, count: contextCount });
+  }
 </script>
 
 <div class="searchbar" bind:this={searchbarEl}>
@@ -183,26 +195,27 @@
     <option value="events">{$t('search.events')}</option>
   </select>
 
-  <label class="toggle" class:active={caseSensitive} title={$t('search.case')}>
-    <input type="checkbox" bind:checked={caseSensitive} disabled={disabled} />
-    Aa
-  </label>
-  <label class="toggle" class:active={regex} title={$t('search.regex')}>
-    <input type="checkbox" bind:checked={regex} disabled={disabled} />
-    .*
-  </label>
-  <label class="toggle" class:active={invert} title={$t('search.invert')}>
-    <input type="checkbox" bind:checked={invert} disabled={disabled} />
-    !
-  </label>
+  <div class="search-options" role="group" aria-label={$t('search.optionsLabel')}>
+    <label class="toggle" class:active={caseSensitive} title={$t('search.case')}>
+      <input type="checkbox" bind:checked={caseSensitive} disabled={disabled} />
+      Aa
+    </label>
+    <label class="toggle" class:active={regex} title={$t('search.regex')}>
+      <input type="checkbox" bind:checked={regex} disabled={disabled} />
+      .*
+    </label>
+    <label class="toggle" class:active={invert} title={$t('search.invert')}>
+      <input type="checkbox" bind:checked={invert} disabled={disabled} />
+      !
+    </label>
+  </div>
 
-  <button
-    class="ghost compact chip-toggle"
-    class:active={chipMode}
-    title={$t('search.chipModeTitle')}
-    disabled={disabled}
-    on:click={() => dispatch('chipModeChange', !chipMode)}
-  >Chip</button>
+  <SearchContextControl
+    mode={contextMode}
+    count={contextCount}
+    {disabled}
+    on:contextChange={contextChanged}
+  />
 
   <div class="search-combo" bind:this={comboEl}>
     {#if chipMode}
@@ -312,7 +325,7 @@
   </div>
 
   <button
-    class="ghost compact chip-toggle live-toggle"
+    class="ghost compact live-toggle"
     class:active={liveSearch}
     title={$t('search.liveTitle')}
     aria-pressed={liveSearch}

@@ -1182,6 +1182,17 @@ RpcResponse RpcDispatcher::dispatch( const std::string& method, const std::strin
             return result ? ok( { { "lineCount", result->get() } } ) : fail( result.error() );
         }
 
+        if ( method == "search.setContext" ) {
+            const auto id = searchId( params );
+            if ( !clientId.empty() && !registry_.ownsSearch( clientId, id ) ) {
+                return fail( 403, "Forbidden", "search belongs to another client" );
+            }
+            const auto before = parseSearchContextCount( params, "before" );
+            const auto after = parseSearchContextCount( params, "after" );
+            const auto result = session_.setSearchContext( id, before, after );
+            return result ? ok( { { "lineCount", result->get() } } ) : fail( result.error() );
+        }
+
         if ( method == "search.filteredLineCount" ) {
             const auto result = session_.getFilteredLineCount( searchId( params ) );
             return result ? ok( { { "lineCount", result->get() } } ) : fail( result.error() );

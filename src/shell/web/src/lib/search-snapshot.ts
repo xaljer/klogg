@@ -17,6 +17,8 @@ export interface SearchSnapshot {
   fromLine: number | null;
   toLine: number | null;
   maxResults: number | null;
+  contextBefore: number;
+  contextAfter: number;
 }
 
 export interface SearchInputs {
@@ -29,6 +31,8 @@ export interface SearchInputs {
   fromLine: number | null;
   toLine: number | null;
   maxResults: number | null;
+  contextBefore: number;
+  contextAfter: number;
 }
 
 /** Snapshot of the current inputs, taken when the user starts a search. */
@@ -48,6 +52,8 @@ export function createSearchSnapshot(
     fromLine: inputs.fromLine,
     toLine: inputs.toLine,
     maxResults: inputs.maxResults,
+    contextBefore: inputs.contextBefore,
+    contextAfter: inputs.contextAfter,
   };
 }
 
@@ -88,6 +94,8 @@ export function snapshotSearchParams(snapshot: SearchSnapshot): {
   fromLine: number | null;
   toLine: number | null;
   maxResults: number | null;
+  contextBefore: number;
+  contextAfter: number;
 } {
   return {
     pattern: snapshot.expression,
@@ -103,5 +111,7 @@ export function snapshotSearchParams(snapshot: SearchSnapshot): {
     // The core takes an exclusive end line.
     toLine: snapshot.toLine !== null ? snapshot.toLine + 1 : null,
     maxResults: snapshot.maxResults,
+    contextBefore: snapshot.contextBefore,
+    contextAfter: snapshot.contextAfter,
   };
 }

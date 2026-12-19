@@ -38,34 +38,27 @@ async function clearMarks(request: APIRequestContext, filePath: string): Promise
   });
 }
 
-async function installDefaults(page: Page, history: string[] = []): Promise<void> {
+async function installDefaults(
+  page: Page,
+  history: string[] = [],
+  overrides: Record<string, unknown> = {},
+): Promise<void> {
   await page.addInitScript(
-    ({ history }) => {
+    ({ history, overrides }) => {
       localStorage.setItem(
         'klogg.web.settings',
-        JSON.stringify({ language: 'zh-CN', restoreSession: false }),
+        JSON.stringify({ language: 'zh-CN', restoreSession: false, chipMode: false, ...overrides }),
       );
       localStorage.setItem('klogg.web.searchHistory', JSON.stringify(history));
     },
-    { history },
+    { history, overrides },
   );
-}
-
-async function ensureTextSearch(page: Page): Promise<void> {
-  const chip = page.locator('.pane-slot.active .chip-toggle:not(.live-toggle)');
-  if ((await chip.count()) === 0) {
-    return;
-  }
-  if (await chip.evaluate((element) => element.classList.contains('active'))) {
-    await chip.click();
-  }
 }
 
 async function openFile(page: Page, filePath: string): Promise<void> {
   await page.goto(`/?file=${encodeURIComponent(filePath)}`);
   await expect(page.locator('.file-tab-title')).toContainText(path.basename(filePath));
   await expect(page.locator('.terminal-host')).toBeVisible();
-  await ensureTextSearch(page);
 }
 
 async function openSecondFileFromBrowser(page: Page, name: string): Promise<void> {
@@ -81,7 +74,6 @@ async function openSecondFileFromBrowser(page: Page, name: string): Promise<void
   await row.dblclick();
   await expect(page.locator('.file-tab-title')).toHaveCount(2);
   await expect(page.locator('.file-dialog')).toHaveCount(0);
-  await ensureTextSearch(page);
 }
 
 async function setAutoRun(page: Page, enabled: boolean): Promise<void> {
@@ -98,6 +90,25 @@ async function setAutoRun(page: Page, enabled: boolean): Promise<void> {
     await autoRun.check();
   } else {
     await autoRun.uncheck();
+  }
+  await page.locator('.settings-footer .primary').click();
+  await expect(page.locator('.settings-dialog')).toHaveCount(0);
+}
+
+async function setChipMode(page: Page, enabled: boolean): Promise<void> {
+  await page.locator('.settings-button:not(.theme-toggle)').click();
+  await page
+    .locator('.settings-tabs button')
+    .filter({ hasText: '搜索' })
+    .click();
+  const chipMode = page
+    .locator('.settings-row')
+    .filter({ hasText: '搜索词分块显现' })
+    .locator('input[type=checkbox]');
+  if (enabled) {
+    await chipMode.check();
+  } else {
+    await chipMode.uncheck();
   }
   await page.locator('.settings-footer .primary').click();
   await expect(page.locator('.settings-dialog')).toHaveCount(0);
@@ -1009,8 +1020,9 @@ test('chips can be edited in place', async ({ page }) => {
   await installDefaults(page);
   await openFile(page, alphaPath);
 
-  await page.locator('.pane-slot.active .chip-toggle:not(.live-toggle)').click();
+  await setChipMode(page, true);
   const chipInput = page.locator('.pane-slot.active .chip-input');
+  await expect(chipInput).toBeVisible();
   await chipInput.fill('INFO');
   await chipInput.press('Enter');
   await expect(page.locator('.filtered-row')).toHaveCount(8);
@@ -1216,8 +1228,9 @@ test('chip mode matches regex terms while the regex toggle is on', async ({ page
   await installDefaults(page);
   await openFile(page, alphaPath);
 
-  await page.locator('.pane-slot.active .chip-toggle:not(.live-toggle)').click();
+  await setChipMode(page, true);
   const chipInput = page.locator('.pane-slot.active .chip-input');
+  await expect(chipInput).toBeVisible();
   await chipInput.fill('queue=1[0-2]');
   await chipInput.press('Enter');
   await page.locator('.pane-slot.active .search-action').click();
@@ -1231,14 +1244,40 @@ test('chip mode keeps terms literal while the regex toggle is off', async ({ pag
   await openFile(page, alphaPath);
 
   await page.locator('.pane-slot.active label.toggle[title="正则表达式"]').click();
-  await page.locator('.pane-slot.active .chip-toggle:not(.live-toggle)').click();
+  await setChipMode(page, true);
   const chipInput = page.locator('.pane-slot.active .chip-input');
+  await expect(chipInput).toBeVisible();
   await chipInput.fill('queue=1[0-2]');
   await chipInput.press('Enter');
   await page.locator('.pane-slot.active .search-action').click();
 
   await expect.poll(() => searchTotals(page)).toEqual({ running: false, searchTotal: 0 });
   await expect(page.locator('.pane-slot.active .filtered-empty')).toBeVisible();
+});
+
+test('chip mode is a global setting and leaves the search bar', async ({ page }) => {
+  await installDefaults(page);
+  await openFile(page, alphaPath);
+  await expect(page.locator('.searchbar .chip-toggle')).toHaveCount(0);
+  await expect(page.locator('.pane-slot.active .search-input')).toBeVisible();
+  await page.locator('.pane-slot.active .search-input').fill('INFO');
+
+  await setChipMode(page, true);
+  await expect(page.locator('.pane-slot.active .chip-input')).toBeVisible();
+  await expect(page.locator('.pane-slot.active .search-chip-label')).toHaveText('INFO');
+  expect(
+    await page.evaluate(
+      () => JSON.parse(localStorage.getItem('klogg.web.settings') ?? '{}').chipMode,
+    ),
+  ).toBe(true);
+
+  await openSecondFileFromBrowser(page, 'beta.log');
+  await expect(page.locator('.pane-slot.active .chip-input')).toBeVisible();
+  await expect(page.locator('.pane-slot .chip-input')).toHaveCount(2);
+
+  await setChipMode(page, false);
+  await expect(page.locator('.pane-slot .search-input')).toHaveCount(2);
+  await expect(page.locator('.pane-slot .chip-input')).toHaveCount(0);
 });
 
 test('next mark moves the search pane along with the main view', async ({ page }) => {
@@ -2543,7 +2582,7 @@ test('a reload restores the window and its search from the saved session', async
   await page.addInitScript(() => {
     localStorage.setItem(
       'klogg.web.settings',
-      JSON.stringify({ language: 'zh-CN', restoreSession: true }),
+      JSON.stringify({ language: 'zh-CN', restoreSession: true, chipMode: false }),
     );
   });
   await openFile(page, alphaPath);
@@ -2682,6 +2721,8 @@ test('open in new window carries the view state without running the search', asy
         'searchCase',
         'searchRegex',
         'searchInvert',
+        'contextMode',
+        'contextCount',
       ]),
     )
     .toEqual([]);
@@ -2690,4 +2731,184 @@ test('open in new window carries the view state without running the search', asy
   ).toContain(path.basename(file));
 
   await popup.close();
+});
+
+test('context controls add and reshape rows without running a new search', async ({ page }) => {
+  await installDefaults(page);
+  let searchRuns = 0;
+  page.on('request', (request) => {
+    if (request.url().endsWith('/api/search.run')) {
+      searchRuns += 1;
+    }
+  });
+  await openFile(page, alphaPath);
+
+  const search = page.locator('.pane-slot.active .search-input');
+  await search.fill('WARN');
+  await search.press('Enter');
+  await expect(page.locator('.filtered-row')).toHaveCount(2);
+  await expect(page.locator('.filtered-row .flag.match')).toHaveCount(2);
+  const runsBeforeContext = searchRuns;
+
+  const trigger = page.locator('.pane-slot.active .search-context-trigger');
+  const popover = page.locator('.pane-slot.active .search-context-popover');
+  const mode = (value: string) =>
+    popover.locator(`.search-context-option[data-mode="${value}"]`);
+  const modeWheel = popover.locator('.search-context-mode-column .search-context-wheel');
+  const countWheel = popover.locator('.search-context-count-column .search-context-wheel');
+  await expect(trigger).toHaveText('上下文');
+  const initialTriggerBox = await trigger.boundingBox();
+  await trigger.click();
+  await expect(popover).toBeVisible();
+  await expect(popover.locator('.search-context-hint')).toHaveText('显示匹配行前后的上下文');
+  await expect(popover.locator('.search-context-option[data-mode]')).toHaveText([
+    '前',
+    '后',
+    '前后',
+    '无',
+  ]);
+  const modeWheelBox = await modeWheel.boundingBox();
+  expect(modeWheelBox!.height).toBe(112);
+  for (const option of await popover.locator('.search-context-option[data-mode]').all()) {
+    const box = await option.boundingBox();
+    expect(box!.y).toBeGreaterThanOrEqual(modeWheelBox!.y - 1);
+    expect(box!.y + box!.height).toBeLessThanOrEqual(modeWheelBox!.y + modeWheelBox!.height + 1);
+  }
+  await expect(popover).not.toContainText(/-[ABC]/);
+  const openPopoverBox = await popover.boundingBox();
+  const popoverCenter = openPopoverBox.x + openPopoverBox.width / 2;
+  expect(Math.abs(popoverCenter - (initialTriggerBox.x + initialTriggerBox.width / 2))).toBeLessThan(1.5);
+  await mode('around').click();
+  await expect(page.locator('.filtered-row')).toHaveCount(6);
+  await expect(trigger).toHaveText('前后1');
+  expect(
+    await page.locator('.filtered-row').evaluateAll((rows) =>
+      rows.map((row) => Number((row as HTMLElement).dataset.line)),
+    ),
+  ).toEqual([0, 1, 2, 5, 6, 7]);
+  // Context lines are not matches and never change the collected match set.
+  await expect(page.locator('.filtered-row .flag.match')).toHaveCount(2);
+
+  await countWheel.hover();
+  await page.mouse.wheel(0, 100);
+  await expect(page.locator('.filtered-row')).toHaveCount(9);
+  await expect(trigger).toHaveText('前后2');
+  await page.mouse.wheel(0, -100);
+  await expect(page.locator('.filtered-row')).toHaveCount(6);
+  await expect(trigger).toHaveText('前后1');
+
+  // The widest active label must fit the reserved slot without resizing it.
+  await countWheel.focus();
+  await page.keyboard.press('End');
+  await expect(trigger).toHaveText('前后1000');
+  const widestBox = await trigger.boundingBox();
+  expect(widestBox.x).toBe(initialTriggerBox.x);
+  expect(widestBox.width).toBe(initialTriggerBox.width);
+  expect(
+    await trigger.evaluate((element) => element.scrollWidth <= element.clientWidth),
+  ).toBe(true);
+  const widestPopoverBox = await popover.boundingBox();
+  expect(widestPopoverBox.x).toBe(openPopoverBox.x);
+  expect(widestPopoverBox.width).toBe(openPopoverBox.width);
+  await expect(page.locator('.filtered-row')).toHaveCount(12);
+  await page.keyboard.press('Home');
+  await expect(trigger).toHaveText('前后1');
+  await expect(page.locator('.filtered-row')).toHaveCount(6);
+
+  await mode('before').click();
+  await expect(page.locator('.filtered-row')).toHaveCount(4);
+  await expect(trigger).toHaveText('前1');
+  expect(
+    await page.locator('.filtered-row').evaluateAll((rows) =>
+      rows.map((row) => Number((row as HTMLElement).dataset.line)),
+    ),
+  ).toEqual([0, 1, 5, 6]);
+
+  await modeWheel.focus();
+  await page.keyboard.press('End');
+  await expect(page.locator('.filtered-row')).toHaveCount(2);
+  await expect(trigger).toHaveText('上下文');
+  await page.keyboard.press('Escape');
+  await expect(popover).toBeHidden();
+  await expect(trigger).toBeFocused();
+  expect(searchRuns).toBe(runsBeforeContext);
+});
+
+test('context trigger uses compact English A/B/C labels', async ({ page }) => {
+  await installDefaults(page, [], { language: 'en' });
+  await openFile(page, alphaPath);
+
+  const trigger = page.locator('.pane-slot.active .search-context-trigger');
+  const popover = page.locator('.pane-slot.active .search-context-popover');
+  await expect(trigger).toHaveText('Context');
+  await trigger.click();
+  await expect(popover).toBeVisible();
+  await expect(popover.locator('.search-context-hint')).toHaveText('Show context around matches');
+  await expect(popover.locator('.search-context-option[data-mode]')).toHaveText([
+    'Before',
+    'After',
+    'Around',
+    'Off',
+  ]);
+
+  await popover.locator('.search-context-option[data-mode="before"]').click();
+  await expect(trigger).toHaveText('A1');
+  await popover.locator('.search-context-option[data-mode="after"]').click();
+  await expect(trigger).toHaveText('B1');
+  const countWheel = popover.locator('.search-context-count-column .search-context-wheel');
+  await countWheel.hover();
+  await page.mouse.wheel(0, 100);
+  await expect(trigger).toHaveText('B2');
+  await popover.locator('.search-context-option[data-mode="around"]').click();
+  await expect(trigger).toHaveText('C2');
+});
+
+test('Ctrl-click selects separate main-view rows and copies only those rows', async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await installDefaults(page);
+  await openFile(page, alphaPath);
+  const lines = fs.readFileSync(alphaPath, 'utf8').trimEnd().split(/\r?\n/);
+
+  await clickLogRow(page, 0);
+  await page.keyboard.down('Control');
+  await clickLogRow(page, 2);
+  await clickLogRow(page, 4);
+  await page.keyboard.up('Control');
+
+  await expect(page.locator('.selected-line-overlay-row')).toHaveCount(3);
+  await page.keyboard.press('Control+c');
+  await expect
+    .poll(() => page.evaluate(() => navigator.clipboard.readText().then((text) => text.replace(/\r\n/g, '\n'))))
+    .toBe([lines[0], lines[2], lines[4]].join('\n'));
+});
+
+test('Ctrl-click selects separate filtered rows and copies them without gaps', async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await installDefaults(page);
+  await openFile(page, alphaPath);
+  const lines = fs.readFileSync(alphaPath, 'utf8').trimEnd().split(/\r?\n/);
+
+  const search = page.locator('.pane-slot.active .search-input');
+  await search.fill('INFO');
+  await search.press('Enter');
+  await expect(page.locator('.filtered-row')).toHaveCount(8);
+
+  await page
+    .locator('.filtered-row[data-line="0"]')
+    .click({ modifiers: ['Control'] });
+  await page
+    .locator('.filtered-row[data-line="4"]')
+    .click({ modifiers: ['Control'] });
+  await expect(page.locator('.filtered-row.selected')).toHaveCount(2);
+  await page.locator('.filtered-row[data-line="4"]').click({ button: 'right' });
+  await page.locator('.context-item[data-menu-id="copy"]').click();
+  await expect
+    .poll(() => page.evaluate(() => navigator.clipboard.readText().then((text) => text.replace(/\r\n/g, '\n'))))
+    .toBe([lines[0], lines[4]].join('\n'));
 });

@@ -1,11 +1,11 @@
-import type { SelectionKey, SelectionMode, SelectionRange } from './types.ts';
+import type { SelectionKey, SelectionMode, SelectionSpan } from './types.ts';
 
 /**
  * View-specific adapter for the shared row-selection controller.
  *
  * The controller owns the pointer state machine, autoscroll timer and
- * selection range; an adapter only maps between the view's coordinates and
- * the controller's keys, and applies the resulting range to its renderer.
+ * selection spans; an adapter only maps between the view's coordinates and
+ * the controller's keys, and applies the resulting spans to its renderer.
  * `key` is a source line number in the main view and an absolute filtered
  * result index in the search view.
  */
@@ -31,8 +31,8 @@ export interface SelectionSurface {
 
   /** Text of a selection endpoint, from cache or API. May be empty. */
   endpointText(key: SelectionKey): string;
-  /** Apply the range to the view's renderer; null clears the highlight. */
-  applyRange(range: SelectionRange | null): void;
+  /** Apply normalized spans to the view's renderer; empty clears the highlight. */
+  applySelection(spans: readonly SelectionSpan[]): void;
 
   /**
    * A row gesture took over from the view's native selection (a drag that left
@@ -45,7 +45,7 @@ export interface SelectionSurface {
   onClick?(key: SelectionKey, event: MouseEvent): void;
   onDoubleClick?(key: SelectionKey, event: MouseEvent): void;
   /** A row drag ended; the main view uses this to reset xterm's drag state. */
-  onRowGestureEnd?(range: SelectionRange | null): void;
+  onRowGestureEnd?(spans: readonly SelectionSpan[]): void;
   /**
    * The pointer was released after a left-button gesture. `moved` is false when
    * the pointer stayed inside the click threshold, i.e. this was a click, not a

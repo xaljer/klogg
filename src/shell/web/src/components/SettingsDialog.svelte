@@ -454,6 +454,10 @@
           </div>
         {:else if panel === 'search'}
           <div class="settings-section">
+            <label class="settings-row" title={$t('settings.chipModeHint')}>
+              <span>{$t('settings.chipMode')}</span>
+              <input type="checkbox" bind:checked={localSettings.chipMode} />
+            </label>
             <label class="settings-row">
               <span>{$t('settings.defaultSearchRegex')}</span>
               <input type="checkbox" bind:checked={localSettings.defaultSearchRegex} />

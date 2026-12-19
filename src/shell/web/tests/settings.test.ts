@@ -22,6 +22,7 @@ beforeEach(() => {
 test('settings defaults include the current search and highlight options', () => {
   const settings = defaultSettings();
   assert.equal(settings.autoRunSearch, true);
+  assert.equal(settings.chipMode, true);
   assert.equal(settings.liveSearch, true);
   assert.equal(settings.wordHighlightBackground, '#89b4fa');
   assert.equal(settings.wordHighlightForeground, '#1e1e2e');
@@ -75,6 +76,13 @@ test('live search and the larger history range round-trip', () => {
   const settings = loadSettings();
   assert.equal(settings.searchHistoryLimit, 200);
   assert.equal(settings.liveSearch, false);
+});
+
+test('search term blocks are a boolean setting that defaults to on', () => {
+  localStorage.setItem(KEY, JSON.stringify({ chipMode: false }));
+  assert.equal(loadSettings().chipMode, false);
+  localStorage.setItem(KEY, JSON.stringify({ chipMode: 'off' }));
+  assert.equal(loadSettings().chipMode, true);
 });
 
 test('legacy profiles adopt the new polling, recent and history defaults', () => {

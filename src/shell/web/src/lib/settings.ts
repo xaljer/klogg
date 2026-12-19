@@ -55,6 +55,7 @@ export interface WebSettings {
   defaultSearchRegex: boolean;
   defaultSearchCaseSensitive: boolean;
   autoRunSearch: boolean;
+  chipMode: boolean;
   liveSearch: boolean;
   defaultEncoding: string;
   filePollIntervalMs: number;
@@ -249,6 +250,7 @@ export function defaultSettings(): WebSettings {
     defaultSearchRegex: true,
     defaultSearchCaseSensitive: false,
     autoRunSearch: true,
+    chipMode: true,
     liveSearch: true,
     defaultEncoding: '',
     filePollIntervalMs: 1000,
@@ -339,6 +341,7 @@ export function loadSettings(): WebSettings {
           : fallback.defaultSearchCaseSensitive,
       autoRunSearch:
         typeof parsed.autoRunSearch === 'boolean' ? parsed.autoRunSearch : fallback.autoRunSearch,
+      chipMode: typeof parsed.chipMode === 'boolean' ? parsed.chipMode : fallback.chipMode,
       liveSearch:
         typeof parsed.liveSearch === 'boolean' ? parsed.liveSearch : fallback.liveSearch,
       defaultEncoding:

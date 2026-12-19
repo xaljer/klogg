@@ -24,6 +24,8 @@ function inputs(overrides: Record<string, unknown> = {}) {
     fromLine: null,
     toLine: null,
     maxResults: null,
+    contextBefore: 0,
+    contextAfter: 0,
     ...overrides,
   } as Parameters<typeof createSearchSnapshot>[0];
 }
@@ -49,6 +51,8 @@ test('a text search snapshots the trimmed pattern and its options', () => {
     // The engine end line is exclusive.
     toLine: 10,
     maxResults: null,
+    contextBefore: 0,
+    contextAfter: 0,
   });
 });
 
@@ -107,4 +111,15 @@ test('the highlight of a text search keeps its own pattern', () => {
 test('an empty pattern produces an empty expression', () => {
   const snapshot = createSearchSnapshot(inputs({ pattern: '   ' }), toExpression);
   assert.equal(snapshot.expression, '');
+});
+
+test('context rows are part of the executed search snapshot', () => {
+  const snapshot = createSearchSnapshot(
+    inputs({ contextBefore: 4, contextAfter: 2 }),
+    toExpression,
+  );
+  assert.equal(snapshot.contextBefore, 4);
+  assert.equal(snapshot.contextAfter, 2);
+  assert.equal(snapshotSearchParams(snapshot).contextBefore, 4);
+  assert.equal(snapshotSearchParams(snapshot).contextAfter, 2);
 });

@@ -11,7 +11,6 @@
   import { RowSelectionController } from '../lib/selection/selection-controller';
   import type { SelectionSurface } from '../lib/selection/selection-surface';
   import {
-    selectionEndLine,
     selectionHasRows,
     selectionHasSelection,
     selectionLines,
@@ -20,7 +19,12 @@
     type SelectionPayload,
   } from '../lib/selection/payload';
   import { selectionWord } from '../lib/selection/selection-word';
-  import type { SelectionRange } from '../lib/selection/types';
+  import {
+    spansContain,
+    spansToKeys,
+    type SelectionSpan,
+  } from '../lib/selection/types';
+  import { toHtmlColor } from '../lib/highlighters';
   import { createLineTextCache } from '../lib/line-text-cache';
 import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
   import { DEFAULT_LINE_HEIGHT } from '../lib/typography';
@@ -105,6 +109,7 @@ import { viewportWindow } from '../lib/viewport-fetch';
   let gutterEl: HTMLDivElement;
   let currentLineEl: HTMLDivElement;
   let markedLinesEl: HTMLDivElement;
+  let selectedLinesEl: HTMLDivElement;
   let wordHitsEl: HTMLDivElement;
   let selection: RowSelectionController | null = null;
   // Endpoint texts for lines that are not rendered right now (Shift extending
@@ -200,7 +205,7 @@ import { viewportWindow } from '../lib/viewport-fetch';
     if (pointerDownInView) {
       return null;
     }
-    if (!term || !term.hasSelection() || selection?.currentRange) {
+    if (!term || !term.hasSelection() || (selection?.currentRanges.length ?? 0) > 0) {
       return null;
     }
     const position = term.getSelectionPosition();
@@ -359,23 +364,70 @@ import { viewportWindow } from '../lib/viewport-fetch';
   }
 
   function selectionPayload(line: number, lineText: string): SelectionPayload {
-    const rowRange = selection?.snapshot();
+    const rowSelection = selection?.snapshot();
     const position = term?.hasSelection() ? term.getSelectionPosition() : undefined;
-    if (!rowRange && !position) {
-      return { focusLine: line, focusText: lineText, range: null, rows: [], portion: null };
-    }
-    if (!position) {
-      // The controller range can outlive the visible selection when the list was
-      // scrolled away; the line bounds stay usable without loaded rows.
+    if (!rowSelection && !position) {
       return {
         focusLine: line,
         focusText: lineText,
-        range: { start: rowRange!.start, end: rowRange!.end },
+        spans: [],
+        lineCount: 0,
         rows: [],
         portion: null,
       };
     }
+    if (rowSelection) {
+      const byLine = new Map<number, string>();
+      if (rowSelection.spans.length === 1 && position) {
+        const forward =
+          position.start.y < position.end.y ||
+          (position.start.y === position.end.y && position.start.x <= position.end.x);
+        const first = forward ? position.start : position.end;
+        const last = forward ? position.end : position.start;
+        for (let y = first.y; y <= last.y; y++) {
+          const row = rowMap[y];
+          if (!row) {
+            continue;
+          }
+          const from = y === first.y ? utf16IndexAtCell(row.text, first.x) : 0;
+          const to = y === last.y ? utf16IndexAtCell(row.text, last.x) : row.text.length;
+          const sourceLine = row.line.lineNumber;
+          byLine.set(sourceLine, (byLine.get(sourceLine) ?? '') + row.text.slice(from, to));
+        }
+      } else {
+        // Non-contiguous row ranges do not use xterm's native selection.
+        // Collect every loaded row belonging to one of the selected spans.
+        for (const row of rowMap) {
+          const sourceLine = row.line.lineNumber;
+          if (spansContain(rowSelection.spans, sourceLine)) {
+            byLine.set(sourceLine, (byLine.get(sourceLine) ?? '') + row.text);
+          }
+        }
+      }
+      const selectedRows = [...byLine.entries()]
+        .sort((a, b) => a[0] - b[0])
+        .map(([lineNumber, text]) => ({ line: lineNumber, text }));
+      return {
+        focusLine: line,
+        focusText: lineText,
+        spans: rowSelection.spans.map((span) => ({ ...span })),
+        lineCount: rowSelection.count,
+        rows: selectedRows,
+        portion: null,
+      };
+    }
 
+    // Native xterm selection only covers one contiguous range.
+    if (!position) {
+      return {
+        focusLine: line,
+        focusText: lineText,
+        spans: [],
+        lineCount: 0,
+        rows: [],
+        portion: null,
+      };
+    }
     const forward =
       position.start.y < position.end.y ||
       (position.start.y === position.end.y && position.start.x <= position.end.x);
@@ -404,15 +456,14 @@ import { viewportWindow } from '../lib/viewport-fetch';
         : '';
     // A row range is line based; only a native column selection is a portion.
     const portion =
-      !rowRange && rows.length === 1 && text.length > 0 && text !== fullLineText
+      rows.length === 1 && text.length > 0 && text !== fullLineText
         ? { line: rows[0].line, text }
         : null;
-    const range = rowRange
-      ? { start: rowRange.start, end: rowRange.end }
-      : rows.length > 0
-        ? { start: rows[0].line, end: rows[rows.length - 1].line }
-        : null;
-    return { focusLine: line, focusText: lineText, range, rows, portion };
+    const spans =
+      rows.length > 0
+        ? [{ start: rows[0].line, end: rows[rows.length - 1].line }]
+        : [];
+    return { focusLine: line, focusText: lineText, spans, lineCount: rows.length, rows, portion };
   }
 
   function rowIndexAt(clientY: number): number {
@@ -446,27 +497,79 @@ import { viewportWindow } from '../lib/viewport-fetch';
     return { firstRow, lastRow };
   }
 
-  // Re-applies the anchored selection to whatever part of it is on screen. A
-  // fully scrolled-out range has no visible row: the highlight is dropped but the
-  // controller keeps the range, so scrolling back restores it.
-  function applyRowRange(range: SelectionRange | null): void {
+  // Re-applies row selection to what is on screen. A single contiguous range
+  // keeps xterm's native row selection so existing copy/column behavior stays
+  // unchanged. Several disjoint ranges use a dedicated overlay because xterm
+  // can natively represent only one contiguous selection.
+  function applyRowSelection(spans: readonly SelectionSpan[]): void {
     if (!term) {
       return;
     }
-    if (!range) {
+    if (spans.length === 0) {
+      selectedLinesEl?.replaceChildren();
       term.clearSelection();
       updateSelection();
       return;
     }
-    const start = Math.min(range.base, range.focus);
-    const end = Math.max(range.base, range.focus);
-    const { firstRow, lastRow } = visibleRowsOf(start, end);
-    if (firstRow <= lastRow) {
-      term.selectLines(firstRow, lastRow);
+    if (spans.length === 1) {
+      selectedLinesEl?.replaceChildren();
+      const { firstRow, lastRow } = visibleRowsOf(spans[0].start, spans[0].end);
+      if (firstRow <= lastRow) {
+        term.selectLines(firstRow, lastRow);
+      } else {
+        term.clearSelection();
+      }
     } else {
       term.clearSelection();
+      layoutSelectedLines();
     }
     updateSelection();
+  }
+
+  function layoutSelectedLines(): void {
+    if (!selectedLinesEl || !term) {
+      return;
+    }
+    const spans = selection?.currentRanges ?? [];
+    if (spans.length <= 1 || rowMap.length === 0) {
+      selectedLinesEl.replaceChildren();
+      return;
+    }
+    const screen = term.element?.querySelector('.xterm-screen') as HTMLElement | null;
+    if (!screen) {
+      selectedLinesEl.replaceChildren();
+      return;
+    }
+    const screenRect = screen.getBoundingClientRect();
+    const hostRect = host.getBoundingClientRect();
+    const rowHeight = term.rows > 0 ? screenRect.height / term.rows : 18;
+    const runs: { first: number; last: number }[] = [];
+    rowMap.forEach((row, index) => {
+      if (!spansContain(spans, row.line.lineNumber)) {
+        return;
+      }
+      const previous = runs[runs.length - 1];
+      if (previous && previous.last === index - 1) {
+        previous.last = index;
+      } else {
+        runs.push({ first: index, last: index });
+      }
+    });
+    selectedLinesEl.style.setProperty(
+      '--multi-selection-bg',
+      toHtmlColor(palette.selectionBack),
+    );
+    selectedLinesEl.replaceChildren(
+      ...runs.map((run) => {
+        const row = document.createElement('div');
+        row.className = 'selected-line-overlay-row';
+        row.style.top = `${screenRect.top - hostRect.top + run.first * rowHeight}px`;
+        row.style.height = `${(run.last - run.first + 1) * rowHeight}px`;
+        row.style.left = `${screenRect.left - hostRect.left}px`;
+        row.style.width = `${screenRect.width}px`;
+        return row;
+      }),
+    );
   }
 
   // A within-row drag selection is the same key a double click uses: every
@@ -476,7 +579,7 @@ import { viewportWindow } from '../lib/viewport-fetch';
   function applySelectionWord(): void {
     // A row gesture keeps its own range: only xterm's native column selection
     // can be a word.
-    if (!term || selection?.currentRange) {
+    if (!term || (selection?.currentRanges.length ?? 0) > 0) {
       return;
     }
     // A selection that stays inside one visual row is a word; a taller one is a
@@ -538,7 +641,7 @@ import { viewportWindow } from '../lib/viewport-fetch';
       },
       edgeKey: (direction) => edgeLine(direction),
       endpointText: (line) => endpointText(line),
-      applyRange: (range) => applyRowRange(range),
+      applySelection: (spans) => applyRowSelection(spans),
       clearNativeSelection: () => term?.clearSelection(),
       onCurrentKeyChange: (line) => dispatch('currentLineChange', line),
       onClick: (line) => {
@@ -546,12 +649,10 @@ import { viewportWindow } from '../lib/viewport-fetch';
         dispatch('currentLineChange', line);
         // xterm's own click handler runs after our capture listener; restore
         // the row highlight on the next task.
-        const range = selection?.currentRange;
-        if (range) {
+        const spans = selection?.currentRanges ?? [];
+        if (spans.length > 0) {
           window.setTimeout(() => {
-            if (selection?.currentRange === range) {
-              applyRowRange(range);
-            }
+            applyRowSelection(selection?.currentRanges ?? []);
           }, 0);
         }
       },
@@ -561,16 +662,14 @@ import { viewportWindow } from '../lib/viewport-fetch';
           applySelectionWord();
         }
       },
-      onRowGestureEnd: (range) => {
-        if (!range) {
+      onRowGestureEnd: (spans) => {
+        if (spans.length === 0) {
           return;
         }
         // Let xterm receive mouseup/click so its internal drag state resets,
         // then restore the row selection after its click handler has run.
         window.setTimeout(() => {
-          if (selection?.currentRange === range) {
-            applyRowRange(range);
-          }
+          applyRowSelection(selection?.currentRanges ?? []);
         }, 0);
       },
     };
@@ -647,8 +746,7 @@ import { viewportWindow } from '../lib/viewport-fetch';
     let payload = selectionPayload(line, lineText);
     if (
       !selectionHasSelection(payload) ||
-      line < selectionStartLine(payload) ||
-      line > selectionEndLine(payload)
+      !payload.spans.some((span) => line >= span.start && line <= span.end)
     ) {
       selection?.selectKey(line);
       payload = selectionPayload(line, lineText);
@@ -677,15 +775,9 @@ import { viewportWindow } from '../lib/viewport-fetch';
    * range, else the native/column selection, else the current line.
    */
   export function copyTargetLines(): number[] {
-    const range = selection?.currentRange;
-    if (range) {
-      const start = Math.min(range.base, range.focus);
-      const end = Math.max(range.base, range.focus);
-      const lines: number[] = [];
-      for (let line = start; line <= end; line++) {
-        lines.push(line);
-      }
-      return lines;
+    const spans = selection?.currentRanges ?? [];
+    if (spans.length > 0) {
+      return spansToKeys(spans);
     }
     const payload = selectionPayload(currentLine ?? firstLine, '');
     if (selectionHasRows(payload)) {
@@ -696,6 +788,10 @@ import { viewportWindow } from '../lib/viewport-fetch';
     }
     const line = currentLine ?? firstLine;
     return totalLines > 0 ? [clamp(line, 0, totalLines - 1)] : [];
+  }
+
+  export function hasRowSelection(): boolean {
+    return (selection?.currentRanges.length ?? 0) > 0;
   }
 
   export function clearSelection(): void {
@@ -1096,6 +1192,7 @@ import { viewportWindow } from '../lib/viewport-fetch';
     layoutGutter();
     layoutCurrentLine();
     layoutMarkedLines();
+    layoutSelectedLines();
     layoutWordHighlights();
     if (renderNow) {
       scheduleRender(true);
@@ -1311,15 +1408,16 @@ import { viewportWindow } from '../lib/viewport-fetch';
         layoutGutter();
         layoutCurrentLine();
         layoutMarkedLines();
+        layoutSelectedLines();
         layoutWordHighlights();
       });
       // A drag that is auto-scrolling grows to the row the scroll revealed;
       // otherwise the row range is re-applied to the frame that was just
       // written. A native column selection is restored by its source lines.
       selection?.handleSurfaceFrame();
-      const rowRange = selection?.currentRange;
-      if (rowRange) {
-        applyRowRange(rowRange);
+      const rowRanges = selection?.currentRanges ?? [];
+      if (rowRanges.length > 0) {
+        applyRowSelection(rowRanges);
       } else if (nativeAnchors) {
         const restored = selectionRange(
           rowMap,
@@ -1674,6 +1772,7 @@ import { viewportWindow } from '../lib/viewport-fetch';
     layoutCurrentLine();
     layoutGutter();
     layoutMarkedLines();
+    layoutSelectedLines();
     layoutWordHighlights();
     scheduleRender();
   }
@@ -1742,6 +1841,7 @@ import { viewportWindow } from '../lib/viewport-fetch';
     role="application"
     aria-label={$t('logView.aria')}
   >
+    <div class="selected-lines-overlay" bind:this={selectedLinesEl}></div>
     <div class="word-hits-overlay" bind:this={wordHitsEl}></div>
     <div class="marked-lines-overlay" bind:this={markedLinesEl}></div>
     <div class="current-line-overlay" bind:this={currentLineEl}></div>

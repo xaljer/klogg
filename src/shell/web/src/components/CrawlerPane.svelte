@@ -36,9 +36,7 @@
   import { chipsToExpression, chipsToText, parseChipText } from '../lib/search-chips';
   import { escapeRegExp } from '../lib/regex-escape';
   import {
-    selectionCopyLinesText,
     selectionEndLine,
-    selectionHasSelection,
     selectionIsMultiRow,
     selectionLines,
     selectionPortionText,
@@ -53,8 +51,19 @@
     snapshotSearchParams,
     type SearchSnapshot,
   } from '../lib/search-snapshot';
+  import {
+    contextWindow,
+    normalizeContextCount,
+    type SearchContextMode,
+  } from '../lib/search-context';
   import { saveBaseName, saveLinesToFile } from '../lib/save-file';
-  import { addMarksChunked, copyLinesWithColorChunked, removeMarksChunked } from '../lib/bulk';
+  import {
+    addMarksChunked,
+    chunkItems,
+    copyLinesWithColorChunked,
+    removeMarksChunked,
+  } from '../lib/bulk';
+  import { spansToKeys } from '../lib/selection/types';
   import { writeRichText } from '../lib/clipboard';
   import type { RecorderCommand, ShortcutMap } from '../lib/settings';
   import { renderAnsiOption, type AnsiProcessing } from '../lib/ansi';
@@ -108,6 +117,7 @@
   export let searchHistoryLimit = 20;
   export let autoRunSearch = true;
   export let defaultLiveSearch = true;
+  export let defaultChipMode = true;
 
   const dispatch = createEventDispatcher<{
     opened: FileInfo;
@@ -183,6 +193,11 @@
   let searchFromLine: number | null = null;
   let searchToLine: number | null = null;
   let searchMaxResults: number | null = null;
+  let searchContextMode: SearchContextMode = 'none';
+  let searchContextCount = 0;
+  let contextUpdateTimer: number | null = null;
+  let contextApplyInFlight = false;
+  let pendingContextWindow: { searchId: number; before: number; after: number } | null = null;
   // The patterns this pane ran itself lead the history list, the global entries
   // follow. The global part is re-read whenever the list is shown, so searches
   // other panes ran since the last look show up here too.
@@ -192,7 +207,10 @@
   function refreshSearchHistory(): void {
     searchHistory = searchHistoryFor(ownSearchHistory, searchHistoryLimit);
   }
-  let chipMode = true;
+  let chipMode = defaultChipMode;
+  $: if (defaultChipMode !== chipMode) {
+    setChipMode(defaultChipMode);
+  }
   let liveSearch = defaultLiveSearch;
   let liveSearchTimer: number | null = null;
   // A live refresh keeps the previous result set visible until the new search
@@ -791,7 +809,6 @@
       searchProgress,
       searchTotal,
       currentMatch,
-      chipMode,
       chips,
       liveSearch,
       marks: [...marks],
@@ -801,6 +818,8 @@
       selectionRange,
       mainPercent,
       busy,
+      searchContextMode,
+      searchContextCount,
     };
   }
 
@@ -849,8 +868,14 @@
     if (has('searchMaxResults') && state.searchMaxResults !== null) {
       searchMaxResults = Number(state.searchMaxResults);
     }
-    if (has('chipMode')) {
-      chipMode = !!state.chipMode;
+    if (['none', 'before', 'after', 'around'].includes(state.searchContextMode)) {
+      searchContextMode = state.searchContextMode as SearchContextMode;
+    }
+    if (has('searchContextCount')) {
+      searchContextCount = normalizeContextCount(state.searchContextCount);
+    }
+    if (searchContextMode !== 'none' && searchContextCount === 0) {
+      searchContextCount = 1;
     }
     if (has('liveSearch')) {
       liveSearch = !!state.liveSearch;
@@ -902,10 +927,12 @@
       mainPercent = clamp(view.split, 0, 100);
     }
     if (view.search !== undefined) {
-      // Only the text field can take a handed over pattern; the chip conditions
-      // stay in the source window.
-      chipMode = false;
       searchPattern = view.search;
+      if (chipMode) {
+        chips = view.search
+          ? [{ id: chipSeq++, type: 'raw', terms: [view.search] }]
+          : [];
+      }
     }
     if (view.searchCase !== undefined) {
       searchCase = view.searchCase;
@@ -915,6 +942,15 @@
     }
     if (view.searchInvert !== undefined) {
       searchInvert = view.searchInvert;
+    }
+    if (view.contextMode !== undefined) {
+      searchContextMode = view.contextMode;
+    }
+    if (view.contextCount !== undefined) {
+      searchContextCount = normalizeContextCount(view.contextCount);
+    }
+    if (searchContextMode !== 'none' && searchContextCount === 0) {
+      searchContextCount = 1;
     }
   }
 
@@ -970,9 +1006,14 @@
       searchFromLine = null;
       searchToLine = null;
       searchMaxResults = null;
+      searchContextMode = 'none';
+      searchContextCount = 0;
+      if (contextUpdateTimer !== null) {
+        window.clearTimeout(contextUpdateTimer);
+        contextUpdateTimer = null;
+      }
       searchRegex = defaultSearchRegex;
       searchCase = defaultSearchCaseSensitive;
-      chipMode = true;
       chips = [];
       chipSeq = 1;
       activePattern = '';
@@ -1575,6 +1616,7 @@
   let executedSearch: SearchSnapshot | null = null;
 
   function currentSearchParams(): SearchSnapshot {
+    const context = contextWindow(searchContextMode, searchContextCount);
     return createSearchSnapshot(
       {
         chipMode,
@@ -1586,9 +1628,71 @@
         fromLine: searchFromLine,
         toLine: searchToLine,
         maxResults: searchMaxResults,
+        contextBefore: context.before,
+        contextAfter: context.after,
       },
       chipsToExpression,
     );
+  }
+
+  async function drainSearchContext(): Promise<void> {
+    contextApplyInFlight = true;
+    try {
+      while (pendingContextWindow) {
+        const job = pendingContextWindow;
+        pendingContextWindow = null;
+        if (searchId !== job.searchId) {
+          continue;
+        }
+        try {
+          await api.setSearchContext(job.searchId, job.before, job.after);
+          if (searchId === job.searchId) {
+            // Context changes only the projection, never the match set or
+            // SearchId. Keep the window so a spinbox edit does not jump.
+            reloadProjection(true);
+          }
+        } catch (error) {
+          if (searchId === job.searchId) {
+            notify.internal(error, 'search.setContext');
+          }
+        }
+      }
+    } finally {
+      contextApplyInFlight = false;
+    }
+  }
+
+  function queueSearchContext(before: number, after: number): void {
+    if (searchId === null) {
+      return;
+    }
+    pendingContextWindow = { searchId, before, after };
+    if (!contextApplyInFlight) {
+      void drainSearchContext();
+    }
+  }
+
+  function updateSearchContext(mode: SearchContextMode, count: number): void {
+    searchContextMode = mode;
+    const normalizedCount = normalizeContextCount(count);
+    // The compact wheel offers 1..1000 while active; zero is represented by
+    // the explicit "none" mode instead of a hidden zero-row selection.
+    searchContextCount = mode === 'none' ? normalizedCount : Math.max(1, normalizedCount);
+    const context = contextWindow(searchContextMode, searchContextCount);
+    if (executedSearch) {
+      executedSearch = {
+        ...executedSearch,
+        contextBefore: context.before,
+        contextAfter: context.after,
+      };
+    }
+    if (contextUpdateTimer !== null) {
+      window.clearTimeout(contextUpdateTimer);
+    }
+    contextUpdateTimer = window.setTimeout(() => {
+      contextUpdateTimer = null;
+      queueSearchContext(context.before, context.after);
+    }, 120);
   }
 
   function applyExecutedSearchToHighlight(search: SearchSnapshot): void {
@@ -2015,14 +2119,56 @@
     );
   }
 
-  function linesForRange(start: number, end: number): number[] {
-    const from = Math.min(start, end);
-    const to = Math.max(start, end);
-    const lines: number[] = [];
-    for (let line = from; line <= to; line++) {
-      lines.push(line);
+  /** Complete source-line set of a row selection, including rows outside the viewport. */
+  async function selectionSourceLines(request: LogContextRequest): Promise<number[]> {
+    if (request.lineCount === 0) {
+      return selectionLines(request);
     }
-    return lines;
+    if (request.source === 'filtered') {
+      if (filteredRef?.selectionTargetLines) {
+        return filteredRef.selectionTargetLines();
+      }
+      return selectionLines(request);
+    }
+    return spansToKeys(request.spans);
+  }
+
+  async function fetchSourceLines(lines: number[]): Promise<LineData[]> {
+    const info = fileInfo;
+    if (!info) {
+      return [];
+    }
+    const result: LineData[] = [];
+    for (const chunk of chunkItems(lines, api.lineChunkSize)) {
+      const response = await api.call<{ lines: LineData[] }>('lines.getBatch', {
+        fileId: info.fileId,
+        lines: chunk,
+        ansi: 'strip',
+      });
+      // The API may right-pad decoded rows to a common width; match the
+      // clipboard's existing behavior and drop that layout padding.
+      for (const line of response.lines) {
+        result.push({ ...line, text: line.text.replace(/[ \t]+$/gm, '') });
+      }
+    }
+    return result;
+  }
+
+  /** Text rows for menu actions; use the loaded view rows when they are complete. */
+  async function selectionSourceRows(
+    request: LogContextRequest,
+  ): Promise<{ line: number; text: string }[]> {
+    if (request.lineCount === 0) {
+      return request.rows.length > 0
+        ? request.rows
+        : [{ line: request.focusLine, text: request.focusText }];
+    }
+    const lines = await selectionSourceLines(request);
+    const fetched = await fetchSourceLines(lines);
+    return lines.map((line, index) => ({
+      line,
+      text: fetched[index]?.text ?? '',
+    }));
   }
 
   /** The view a mark was made in; it decides where the search view lands. */
@@ -2284,6 +2430,8 @@
     const filtered = request.source === 'filtered';
     const lines = selectionLines(request);
     const text = selectionPayloadText(request);
+    const hasSelectionContent =
+      request.portion !== null || request.lineCount > 0 || request.rows.length > 0;
     const allMarked = lines.length > 0 && lines.every((line) => marks.has(line));
     const markLabel = selectionIsMultiRow(request)
       ? allMarked
@@ -2302,14 +2450,14 @@
         id: 'copy',
         label: $t('crawler.menu.copy'),
         shortcut: filtered ? undefined : 'Ctrl+C',
-        disabled: !text,
+        disabled: !hasSelectionContent,
       },
-      { id: 'copy-lines', label: $t('crawler.menu.copyLines'), disabled: lines.length === 0 },
+      { id: 'copy-lines', label: $t('crawler.menu.copyLines'), disabled: !hasSelectionContent },
       {
         id: 'copy-color',
         label: $t('crawler.menu.copyColor'),
         shortcut: shortcuts.copyWithColor?.[0] ?? 'Ctrl+Shift+C',
-        disabled: lines.length === 0,
+        disabled: !hasSelectionContent,
       },
       {
         id: 'save-file',
@@ -2319,7 +2467,7 @@
       {
         id: 'save-selection',
         label: $t('crawler.menu.saveSelection'),
-        disabled: lines.length === 0,
+        disabled: !hasSelectionContent,
       },
       { id: 'sep-view', label: '', separator: true },
     ];
@@ -2420,34 +2568,38 @@
 
     if (menu.kind === 'log') {
       const request = menu.payload as LogContextRequest;
-      const requestLines = selectionLines(request);
       switch (id) {
         case 'mark':
-          if (request.source === 'filtered') {
-            // The payload only carries the loaded window, so a wide selection is
-            // mapped through the result set before marking.
-            void (async () => {
-              const lines =
-                selectionIsMultiRow(request) && filteredRef?.selectionTargetLines
-                  ? await filteredRef.selectionTargetLines()
-                  : requestLines;
-              await toggleMarks(lines, 'search');
-            })();
-          } else {
-            void toggleMarks(
-              linesForRange(selectionStartLine(request), selectionEndLine(request)),
-              'main',
-            );
-          }
+          void (async () => {
+            const lines = await selectionSourceLines(request);
+            await toggleMarks(lines, request.source === 'filtered' ? 'search' : 'main');
+          })();
           break;
         case 'copy':
-          void copyText(selectionPayloadText(request));
+          void (async () => {
+            if (request.portion) {
+              await copyText(request.portion.text);
+              return;
+            }
+            const rows = await selectionSourceRows(request);
+            await copyText(rows.map((row) => row.text).join('\n'));
+          })();
           break;
         case 'copy-lines':
-          void copyText(selectionCopyLinesText(request));
+          void (async () => {
+            if (request.portion) {
+              await copyText(`${request.portion.line + 1}: ${request.portion.text}`);
+              return;
+            }
+            const rows = await selectionSourceRows(request);
+            await copyText(rows.map((row) => `${row.line + 1}: ${row.text}`).join('\n'));
+          })();
           break;
         case 'copy-color':
-          void copyLinesWithColor(requestLines);
+          void (async () => {
+            const lines = await selectionSourceLines(request);
+            await copyLinesWithColor(lines);
+          })();
           break;
         case 'save-file':
           if (request.source === 'filtered') {
@@ -2457,11 +2609,10 @@
           }
           break;
         case 'save-selection':
-          if (request.source === 'filtered') {
-            void saveFilteredSelection(request.rows);
-          } else if (selectionHasSelection(request)) {
-            void saveMainLines(selectionStartLine(request), selectionRowCount(request), true);
-          }
+          void (async () => {
+            const rows = await selectionSourceRows(request);
+            await saveFilteredSelection(rows);
+          })();
           break;
         case 'select-all':
           viewportRef?.selectAll();
@@ -2479,10 +2630,28 @@
           void excludeTextFromSearch(selectionPortionText(request));
           break;
         case 'search-from-here':
-          void setSearchBoundary('from', selectionStartLine(request));
+          if (request.source === 'filtered') {
+            void (async () => {
+              const lines = await selectionSourceLines(request);
+              if (lines.length > 0) {
+                await setSearchBoundary('from', lines[0]);
+              }
+            })();
+          } else {
+            void setSearchBoundary('from', selectionStartLine(request));
+          }
           break;
         case 'search-to-here':
-          void setSearchBoundary('to', selectionEndLine(request));
+          if (request.source === 'filtered') {
+            void (async () => {
+              const lines = await selectionSourceLines(request);
+              if (lines.length > 0) {
+                await setSearchBoundary('to', lines[lines.length - 1]);
+              }
+            })();
+          } else {
+            void setSearchBoundary('to', selectionEndLine(request));
+          }
           break;
         case 'search-clear-range':
           void setSearchBoundary('clear', 0);
@@ -2803,7 +2972,8 @@
       searchFromLine,
       searchToLine,
       searchMaxResults,
-      chipMode,
+      searchContextMode,
+      searchContextCount,
       chips,
       liveSearch,
       quickWords,
@@ -2832,6 +3002,29 @@
       return;
     }
     viewportRef?.selectAll();
+  }
+
+  export function hasRowSelection(): boolean {
+    return filteredRef?.hasFocus()
+      ? (filteredRef?.hasRowSelection?.() ?? false)
+      : (viewportRef?.hasRowSelection?.() ?? false);
+  }
+
+  export function copyRowSelection(): void {
+    if (!hasRowSelection()) {
+      return;
+    }
+    void (async () => {
+      try {
+        const lines = filteredRef?.hasFocus()
+          ? await filteredRef.selectionTargetLines()
+          : (viewportRef?.copyTargetLines?.() ?? []);
+        const fetched = await fetchSourceLines(lines);
+        await copyText(fetched.map((line) => line.text).join('\n'));
+      } catch (error) {
+        notify.error('crawler.copyFailed', { reason: describeError(error) });
+      }
+    })();
   }
 
   export function setVisibility(value: string): void {
@@ -2864,6 +3057,10 @@
     if (partialReloadTimer !== null) {
       window.clearTimeout(partialReloadTimer);
       partialReloadTimer = null;
+    }
+    if (contextUpdateTimer !== null) {
+      window.clearTimeout(contextUpdateTimer);
+      contextUpdateTimer = null;
     }
     void close();
   });
@@ -3057,6 +3254,8 @@
         bind:regex={searchRegex}
         bind:caseSensitive={searchCase}
         bind:invert={searchInvert}
+        bind:contextMode={searchContextMode}
+        bind:contextCount={searchContextCount}
         running={searchRunning}
         quiet={liveRefreshInFlight}
         progress={searchProgress}
@@ -3076,7 +3275,7 @@
         on:historyPick={(event) => void pickSearchHistory(event.detail)}
         on:prevMatch={() => stepMatch(-1)}
         on:nextMatch={() => stepMatch(1)}
-        on:chipModeChange={(event) => void setChipMode(event.detail)}
+        on:contextChange={(event) => updateSearchContext(event.detail.mode, event.detail.count)}
         on:liveSearchChange={(event) => setLiveSearch(event.detail)}
         on:chipAdd={(event) => void addChipAndSearch(event.detail.text, event.detail.negate)}
         on:chipRemove={(event) => void removeChip(event.detail)}

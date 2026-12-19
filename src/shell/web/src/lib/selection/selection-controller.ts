@@ -1,19 +1,49 @@
 import { createDragAutoScroll, type DragAutoScroll } from '../drag-autoscroll.ts';
+import {
+  emptyRowSelection,
+  extendRowSelection,
+  rangeSelection,
+  replaceSelection,
+  rowSelectionContains,
+  rowSelectionCount,
+  sameSpans,
+  toggleRow,
+  type RowSelectionState,
+} from './line-selection.ts';
 import type { SelectionSurface } from './selection-surface.ts';
 import {
-  orderedRange,
-  rangeContains,
+  normalizeSpans,
+  spanBetween,
   type SelectionKey,
   type SelectionPhase,
-  type SelectionRange,
   type SelectionSnapshot,
+  type SelectionSpan,
 } from './types.ts';
+
+type ModifierEvent = Pick<MouseEvent, 'ctrlKey' | 'metaKey'>;
+
+function isMacPlatform(): boolean {
+  if (typeof navigator === 'undefined') {
+    return false;
+  }
+  return /Mac|iPhone|iPad|iPod/i.test(`${navigator.platform ?? ''} ${navigator.userAgent ?? ''}`);
+}
+
+/** Cmd toggles rows on macOS; Ctrl does so on Windows and Linux. */
+export function isPrimarySelectionModifier(
+  event: ModifierEvent,
+  mac: boolean = isMacPlatform(),
+): boolean {
+  return mac ? event.metaKey : event.ctrlKey;
+}
 
 export interface RowSelectionOptions {
   surface: SelectionSurface;
-  onRangeChange?: (range: SelectionRange | null, snapshot: SelectionSnapshot | null) => void;
+  onRangeChange?: (spans: readonly SelectionSpan[], snapshot: SelectionSnapshot | null) => void;
   /** Movement in pixels before a press becomes a drag. */
   clickThresholdPx?: number;
+  /** Injectable platform check for tests; defaults to Cmd on macOS, Ctrl elsewhere. */
+  primaryModifier?: (event: ModifierEvent) => boolean;
 }
 
 interface PinnedEndpoints {
@@ -27,18 +57,20 @@ interface PinnedEndpoints {
  * One pointer/ranges/autoscroll state machine for both log views.
  *
  * The controller never touches xterm, DOM rows or the API: the surface maps
- * pointer coordinates to keys, performs scrolling and renders the range.
- * Main view and filtered view therefore share thresholds, Shift handling,
- * click suppression, edge autoscroll and release-to-edge behavior.
+ * pointer coordinates to keys, performs scrolling and renders the selected
+ * spans. Both views therefore share first-click thresholds, Shift handling,
+ * Ctrl/Command-click toggling, click suppression, edge autoscroll and
+ * release-to-edge behavior.
  */
 export class RowSelectionController {
   private readonly surface: SelectionSurface;
   private readonly onRangeChange?: RowSelectionOptions['onRangeChange'];
+  private readonly primaryModifier: (event: ModifierEvent) => boolean;
   private readonly clickThresholdPx: number;
   private readonly autoScroll: DragAutoScroll;
 
   private phase: SelectionPhase = 'idle';
-  private range: SelectionRange | null = null;
+  private state: RowSelectionState = emptyRowSelection();
   private pointerId: number | null = null;
   private pressX = 0;
   private pressY = 0;
@@ -49,11 +81,15 @@ export class RowSelectionController {
   private moved = false;
   private suppressClick = false;
   private pinned: PinnedEndpoints | null = null;
+  private shiftExtension = false;
+  private shiftWasMulti = false;
+  private shiftBaseline: readonly SelectionSpan[] | null = null;
   private attached = false;
 
   constructor(options: RowSelectionOptions) {
     this.surface = options.surface;
     this.onRangeChange = options.onRangeChange;
+    this.primaryModifier = options.primaryModifier ?? ((event) => isPrimarySelectionModifier(event));
     this.clickThresholdPx = options.clickThresholdPx ?? 4;
     this.autoScroll = createDragAutoScroll({
       isActive: () => this.phase === 'dragging' && this.rowMode,
@@ -61,8 +97,8 @@ export class RowSelectionController {
     });
   }
 
-  get currentRange(): SelectionRange | null {
-    return this.range;
+  get currentRanges(): readonly SelectionSpan[] {
+    return this.state.spans;
   }
 
   get dragging(): boolean {
@@ -78,7 +114,8 @@ export class RowSelectionController {
       return;
     }
     const element = this.surface.element;
-    element.addEventListener('pointerdown', this.handlePointerDown, true);    element.addEventListener('click', this.handleClick, true);
+    element.addEventListener('pointerdown', this.handlePointerDown, true);
+    element.addEventListener('click', this.handleClick, true);
     element.addEventListener('dblclick', this.handleDoubleClick, true);
     element.addEventListener('lostpointercapture', this.handleLostPointerCapture);
     window.addEventListener('pointermove', this.handlePointerMove, true);
@@ -115,51 +152,51 @@ export class RowSelectionController {
     this.rowMode = false;
     this.moved = false;
     this.suppressClick = false;
-    this.pinned = null;
-    this.setRange(null);
+    this.shiftExtension = false;
+    this.shiftWasMulti = false;
+    this.shiftBaseline = null;
+    this.setState(emptyRowSelection(), true);
   }
 
   contains(key: SelectionKey): boolean {
-    return this.range !== null && rangeContains(this.range, key);
+    return rowSelectionContains(this.state, key);
   }
 
   /** Programmatic selection (context menu, select-all, navigation). */
   selectKey(key: SelectionKey, extend = false): void {
-    if (extend && this.range) {
-      this.baseKey = this.range.base;
-    } else {
-      this.baseKey = key;
-    }
-    this.focusKey = key;
-    this.commit();
+    this.setState(extend ? extendRowSelection(this.state, key) : replaceSelection(key));
   }
 
   selectRange(start: SelectionKey, end: SelectionKey): void {
-    this.baseKey = start;
-    this.focusKey = end;
-    this.commit();
+    this.setState(rangeSelection(start, end));
   }
 
-  /** Drop the row range without ending a pointer gesture. */
+  /** Drop the row ranges without ending a pointer gesture. */
   clear(): void {
-    this.baseKey = null;
-    this.focusKey = null;
-    this.setRange(null);
+    this.setState(emptyRowSelection());
   }
 
   snapshot(): SelectionSnapshot | null {
-    if (!this.range) {
+    if (this.state.spans.length === 0) {
       return null;
     }
-    const { start, end } = orderedRange(this.range);
+    const spans = this.state.spans;
+    const start = spans[0].start;
+    const end = spans[spans.length - 1].end;
     const pinned = this.pinned;
     return {
+      spans: spans.map((span) => ({ ...span })),
       start,
       end,
-      count: end - start + 1,
+      count: rowSelectionCount(this.state),
       startText:
-        pinned?.start === start ? pinned.startText : this.surface.endpointText(start),
-      endText: pinned?.end === end ? pinned.endText : this.surface.endpointText(end),
+        pinned?.start === start && pinned.startText
+          ? pinned.startText
+          : this.surface.endpointText(start),
+      endText:
+        pinned?.end === end && pinned.endText
+          ? pinned.endText
+          : this.surface.endpointText(end),
     };
   }
 
@@ -184,13 +221,11 @@ export class RowSelectionController {
 
   /** Re-read endpoint texts after a virtual window loaded new rows. */
   refreshEndpoints(): void {
-    if (!this.range) {
+    if (this.state.spans.length === 0) {
       return;
     }
-    const before = this.pinned
-      ? { start: this.pinned.start, end: this.pinned.end, startText: this.pinned.startText, endText: this.pinned.endText }
-      : null;
-    this.pinEndpoints(this.range);
+    const before = this.pinned;
+    this.pinEndpoints(this.state.spans);
     if (
       before &&
       this.pinned &&
@@ -199,7 +234,7 @@ export class RowSelectionController {
         before.startText !== this.pinned.startText ||
         before.endText !== this.pinned.endText)
     ) {
-      this.onRangeChange?.(this.range, this.snapshot());
+      this.onRangeChange?.(this.state.spans, this.snapshot());
     }
   }
 
@@ -212,39 +247,58 @@ export class RowSelectionController {
       return;
     }
 
+    // A primary-modifier pointer gesture is a pure click-to-toggle. Apply it
+    // here so it never turns into a drag or disturbs the other selected rows.
+    if (key !== null && this.primaryModifier(event) && !event.shiftKey) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.surface.clearNativeSelection?.();
+      this.surface.onCurrentKeyChange?.(key);
+      this.toggleKey(key);
+      this.suppressClick = true;
+      this.surface.onClick?.(key, event);
+      return;
+    }
+
     this.phase = 'pressed';
     this.pointerId = event.pointerId;
     this.pressX = event.clientX;
     this.pressY = event.clientY;
     this.dragStartKey = key;
     this.moved = false;
-    this.rowMode = this.surface.mode === 'rows-only';
     this.suppressClick = false;
-
-    if (event.shiftKey && this.range) {
-      this.baseKey = this.range.base;
-      this.focusKey = key ?? this.range.focus;
-    } else {
-      this.baseKey = key;
-      this.focusKey = key;
-    }
-
-    if (this.surface.mode === 'rows-or-native' && !event.shiftKey) {
-      // A new native/column gesture must not keep the previous row range on
-      // screen (xterm will own the selection until the gesture becomes a row
-      // drag or the click handler anchors a line).
-      this.setRange(null);
-    }
+    this.rowMode = this.surface.mode === 'rows-only';
+    this.baseKey = key;
+    this.focusKey = key;
+    this.shiftExtension =
+      event.shiftKey && this.state.spans.length > 0 && this.state.anchor !== null;
+    this.shiftWasMulti = this.shiftExtension && this.state.multi;
+    this.shiftBaseline = this.shiftExtension ? this.state.spans : null;
 
     if (key !== null) {
       this.surface.onCurrentKeyChange?.(key);
     }
 
-    if (this.rowMode) {
-      event.preventDefault();
+    if (this.shiftExtension && this.state.anchor !== null) {
+      this.baseKey = this.state.anchor;
+      this.focusKey = key ?? this.state.anchor;
+      if (this.rowMode && key !== null) {
+        this.surface.clearNativeSelection?.();
+        this.capturePointer();
+        this.commitGestureRange();
+      }
+    } else if (this.rowMode) {
       this.surface.clearNativeSelection?.();
+      if (key !== null) {
+        this.setState(replaceSelection(key));
+      } else {
+        this.setState(emptyRowSelection());
+      }
       this.capturePointer();
-      this.commit();
+    } else {
+      // A new native/column gesture must not keep the previous row selection
+      // on screen. A later row drag or click handler anchors the new line.
+      this.setState(emptyRowSelection());
     }
   };
 
@@ -291,7 +345,7 @@ export class RowSelectionController {
       if (key !== null) {
         this.focusKey = key;
       }
-      this.commit();
+      this.commitGestureRange();
       event.preventDefault();
       this.autoScroll.update(event.clientY, rect);
     }
@@ -342,14 +396,15 @@ export class RowSelectionController {
     if (key === null) {
       return;
     }
-    if (event.shiftKey && this.range) {
-      this.baseKey = this.range.base;
-      this.focusKey = key;
+    if (this.primaryModifier(event) && !event.shiftKey) {
+      // Synthetic click without a preceding pointerdown still behaves like a
+      // toggle; real gestures already toggled in pointerdown and are swallowed.
+      this.toggleKey(key);
+    } else if (event.shiftKey && this.state.spans.length > 0) {
+      this.setState(extendRowSelection(this.state, key));
     } else {
-      this.baseKey = key;
-      this.focusKey = key;
+      this.setState(replaceSelection(key));
     }
-    this.commit();
     this.surface.onClick?.(key, event);
   };
 
@@ -359,11 +414,35 @@ export class RowSelectionController {
       return;
     }
     // A word/column selection is not line anchored.
-    this.baseKey = null;
-    this.focusKey = null;
-    this.setRange(null);
+    this.setState(emptyRowSelection());
     this.surface.onDoubleClick?.(key, event);
   };
+
+  private toggleKey(key: SelectionKey): void {
+    this.setState(toggleRow(this.state, key));
+  }
+
+  private commitGestureRange(): void {
+    if (this.baseKey === null || this.focusKey === null) {
+      return;
+    }
+    if (this.shiftExtension && this.shiftBaseline) {
+      if (this.shiftWasMulti) {
+        this.setState({
+          spans: normalizeSpans([
+            ...this.shiftBaseline,
+            spanBetween(this.baseKey, this.focusKey),
+          ]),
+          anchor: this.baseKey,
+          multi: true,
+        });
+      } else {
+        this.setState(rangeSelection(this.baseKey, this.focusKey));
+      }
+      return;
+    }
+    this.setState(rangeSelection(this.baseKey, this.focusKey));
+  }
 
   private stepScroll(direction: -1 | 1, step: number): boolean {
     if (!this.surface.scrollBy(direction, step)) {
@@ -387,7 +466,7 @@ export class RowSelectionController {
       return;
     }
     this.focusKey = edge;
-    this.commit();
+    this.commitGestureRange();
   }
 
   private capturePointer(): void {
@@ -416,7 +495,7 @@ export class RowSelectionController {
 
   private finish(): void {
     const wasRowDrag = this.rowMode;
-    const finishedRange = this.range;
+    const finishedRanges = this.state.spans;
     this.autoScroll.stop();
     this.phase = 'idle';
     this.releasePointer();
@@ -426,71 +505,55 @@ export class RowSelectionController {
     this.focusKey = null;
     this.rowMode = false;
     this.moved = false;
+    this.shiftExtension = false;
+    this.shiftWasMulti = false;
+    this.shiftBaseline = null;
     if (wasRowDrag) {
-      this.surface.onRowGestureEnd?.(finishedRange);
+      this.surface.onRowGestureEnd?.(finishedRanges);
     }
   }
 
-  private commit(): void {
-    if (this.baseKey === null || this.focusKey === null) {
-      this.setRange(null);
-      return;
-    }
-    const next = { base: this.baseKey, focus: this.focusKey };
+  private setState(next: RowSelectionState, force = false): void {
     const before = this.pinned
-      ? { startText: this.pinned.startText, endText: this.pinned.endText }
+      ? { start: this.pinned.start, end: this.pinned.end, startText: this.pinned.startText, endText: this.pinned.endText }
       : null;
-    this.pinEndpoints(next);
-    const unchanged =
-      this.range &&
-      this.range.base === next.base &&
-      this.range.focus === next.focus;
-    if (unchanged) {
-      if (
-        before &&
-        this.pinned &&
-        (before.startText !== this.pinned.startText || before.endText !== this.pinned.endText)
-      ) {
-        this.onRangeChange?.(this.range, this.snapshot());
+    const changed = !sameSpans(this.state.spans, next.spans);
+    this.state = next;
+    if (next.spans.length === 0) {
+      this.pinned = null;
+      if (changed || force) {
+        this.surface.applySelection([]);
+        this.onRangeChange?.([], null);
       }
       return;
     }
-    this.range = next;
-    this.surface.applyRange(next);
-    this.onRangeChange?.(next, this.snapshot());
-  }
-
-  private setRange(range: SelectionRange | null): void {
-    this.range = range;
-    this.pinned = null;
-    if (range) {
-      this.pinEndpoints(range);
-    }
-    this.surface.applyRange(range);
-    this.onRangeChange?.(range, this.snapshot());
-  }
-
-  private pinEndpoints(range: SelectionRange): void {
-    const { start, end } = orderedRange(range);
-    if (!this.pinned || this.pinned.start !== start) {
-      this.pinned = {
-        start,
-        end,
-        startText: this.surface.endpointText(start),
-        endText: this.surface.endpointText(end),
-      };
+    this.pinEndpoints(next.spans);
+    const endpointsChanged =
+      !before ||
+      !this.pinned ||
+      before.start !== this.pinned.start ||
+      before.end !== this.pinned.end ||
+      before.startText !== this.pinned.startText ||
+      before.endText !== this.pinned.endText;
+    if (!changed && !endpointsChanged) {
       return;
     }
-    if (this.pinned.end !== end) {
-      this.pinned.end = end;
-      this.pinned.endText = this.surface.endpointText(end);
-    }
-    // Endpoint rows can load after the selection was made (virtual list).
-    if (!this.pinned.startText) {
-      this.pinned.startText = this.surface.endpointText(start);
-    }
-    if (!this.pinned.endText) {
-      this.pinned.endText = this.surface.endpointText(end);
-    }
+    this.surface.applySelection(next.spans);
+    this.onRangeChange?.(next.spans, this.snapshot());
+  }
+
+  private pinEndpoints(spans: readonly SelectionSpan[]): void {
+    const start = spans[0].start;
+    const end = spans[spans.length - 1].end;
+    const previous = this.pinned;
+    const startText =
+      previous?.start === start && previous.startText
+        ? previous.startText
+        : this.surface.endpointText(start);
+    const endText =
+      previous?.end === end && previous.endText
+        ? previous.endText
+        : this.surface.endpointText(end);
+    this.pinned = { start, end, startText, endText };
   }
 }

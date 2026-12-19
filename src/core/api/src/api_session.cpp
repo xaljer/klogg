@@ -351,6 +351,14 @@ Result<LinesCount> Session::setSearchVisibility( SearchId id, bool matches, bool
     } );
 }
 
+Result<LinesCount> Session::setSearchContext( SearchId id, uint32_t before, uint32_t after )
+{
+    KLOGG_TRACE_SCOPE( "api", "Session::setSearchContext" );
+    return impl_->dispatch( [ & ]( EngineContext* ctx ) {
+        return ctx->setSearchContextOnWorker( id, before, after );
+    } );
+}
+
 Result<LinesCount> Session::getFilteredLineCount( SearchId id ) const
 {
     if ( readChannelQueued() ) {

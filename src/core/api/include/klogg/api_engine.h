@@ -88,6 +88,9 @@ enum LineFlag : uint8_t {
     LineFlagEvent = 1 << 2,
 };
 
+// Upper bound shared by the API and both shells for grep-style context rows.
+inline constexpr uint32_t MaxSearchContextLines = 1000;
+
 struct SearchParams {
     std::string pattern;
     bool caseSensitive = false;
@@ -99,6 +102,10 @@ struct SearchParams {
     std::optional<LineNumber> fromLine; // scan range start, nullopt = file start
     std::optional<LineNumber> toLine;   // scan range end, nullopt = file end
     std::optional<uint32_t> maxResults; // stop after N matches, nullopt = unlimited
+    // Context rows are derived around real matches in the filtered projection.
+    // They never change the match set or its count.
+    uint32_t contextBefore = 0;
+    uint32_t contextAfter = 0;
 };
 
 // Pattern validation result (no search executed); UI uses it for live error feedback

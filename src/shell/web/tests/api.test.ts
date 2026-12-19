@@ -63,6 +63,48 @@ test('search.extend posts the search id and exclusive end line', async () => {
   assert.deepEqual(JSON.parse(body), { searchId: 7, toLine: 1234 });
 });
 
+test('search.setContext posts the replacement window', async () => {
+  let url = '';
+  let body = '';
+  globalThis.fetch = async (input, init) => {
+    url = String(input);
+    body = String(init?.body ?? '');
+    return new Response(JSON.stringify({ ok: true, value: { lineCount: 9 } }), { status: 200 });
+  };
+
+  const result = await new ApiClient().setSearchContext(7, 2, 3);
+
+  assert.equal(url, '/api/search.setContext');
+  assert.deepEqual(JSON.parse(body), { searchId: 7, before: 2, after: 3 });
+  assert.equal(result.lineCount, 9);
+});
+
+test('search.run carries context options through the params object', async () => {
+  let body = '';
+  globalThis.fetch = async (_input, init) => {
+    body = String(init?.body ?? '');
+    return new Response(JSON.stringify({ ok: true, value: { searchId: 9 } }), { status: 200 });
+  };
+
+  await new ApiClient().runSearch(3, {
+    pattern: 'error',
+    caseSensitive: false,
+    isRegex: true,
+    invertMatch: false,
+    contextBefore: 2,
+    contextAfter: 4,
+  });
+
+  assert.deepEqual(JSON.parse(body).params, {
+    pattern: 'error',
+    caseSensitive: false,
+    isRegex: true,
+    invertMatch: false,
+    contextBefore: 2,
+    contextAfter: 4,
+  });
+});
+
 test('adopts the client id the server echoes in the response header', async () => {
   globalThis.fetch = async () =>
     new Response(JSON.stringify({ ok: true, value: {} }), {

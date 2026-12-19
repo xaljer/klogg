@@ -1575,6 +1575,8 @@ Result<SearchId> EngineContext::runSearchOnWorker( FileId id, SearchId searchId,
     // The default visibility is Marks|Matches; the API keeps marks at session
     // level, so restrict the filtered view to plain matches
     filteredData->setVisibility( LogFilteredData::VisibilityFlags::Matches );
+    filteredData->setContextLines( std::min( params.contextBefore, MaxSearchContextLines ),
+                                   std::min( params.contextAfter, MaxSearchContextLines ) );
     const RegularExpressionPattern pattern( params.pattern, params.caseSensitive,
                                             params.invertMatch, params.isBoolean,
                                             !params.isRegex /* plainText */ );
@@ -1940,6 +1942,33 @@ EngineContext::filteredSamples( SearchId id, const std::vector<uint64_t>& indice
         result.push_back( sample );
     }
     return result;
+}
+
+Result<LinesCount> EngineContext::setSearchContextOnWorker( SearchId id, uint32_t before,
+                                                            uint32_t after )
+{
+    const auto [ fileEntry, searchEntry ] = findSearchEntry( id );
+    (void)fileEntry;
+    if ( !searchEntry ) {
+        return tl::make_unexpected(
+            Error{ ErrorCode::InvalidSearchId, "unknown search id: " + std::to_string( id ) } );
+    }
+
+    auto& entry = *searchEntry;
+    const auto filteredData = searchFilteredData( entry, id );
+    if ( !filteredData ) {
+        return tl::make_unexpected( filteredData.error() );
+    }
+
+    before = std::min( before, MaxSearchContextLines );
+    after = std::min( after, MaxSearchContextLines );
+    {
+        std::lock_guard lock( entry.stateMutex );
+        entry.params.contextBefore = before;
+        entry.params.contextAfter = after;
+    }
+    ( *filteredData )->setContextLines( before, after );
+    return ( *filteredData )->getNbLine();
 }
 
 Result<LinesCount> EngineContext::setSearchVisibilityOnWorker( SearchId id, bool matches,

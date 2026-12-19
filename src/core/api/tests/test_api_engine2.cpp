@@ -22,6 +22,7 @@
 #include <exception>
 #include <functional>
 #include <future>
+#include <limits>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -1735,4 +1736,135 @@ TEST_CASE( "API open callback may call back into the session", "[api][engine]" )
     REQUIRE( lines[ 2 ].text == "three" );
 
     REQUIRE( session->closeFile( opened->id ).has_value() );
+}
+
+TEST_CASE( "API context rows expand only the filtered projection", "[api][context]" )
+{
+    auto session = createSession();
+    const auto file = writeTempLogFile( {
+        "a much longer context line than any match",
+        "match one",
+        "two",
+        "three",
+        "match four",
+        "five",
+        "six",
+        "seven",
+        "match eight",
+        "nine",
+    } );
+    const auto info = openSyncOrFail( *session, file.path );
+
+    SearchParams params;
+    params.pattern = "^match";
+    params.contextBefore = 1;
+    params.contextAfter = 1;
+    const auto search = session->runSearch( info.id, params );
+    REQUIRE( search.has_value() );
+    REQUIRE( waitForSearchDone( *session, *search ) );
+
+    const auto progress = session->searchProgress( *search );
+    REQUIRE( progress.has_value() );
+    REQUIRE( progress->total_matches == 3_lcount );
+
+    const auto filtered = session->filteredLineNumbers( *search, 0, 20 );
+    REQUIRE( filtered.has_value() );
+    const std::vector<LineNumber> expected = { 0_lnum, 1_lnum, 2_lnum, 3_lnum, 4_lnum,
+                                                5_lnum, 7_lnum, 8_lnum, 9_lnum };
+    REQUIRE( *filtered == expected );
+    REQUIRE( session->getFilteredLineCount( *search ) == 9_lcount );
+
+    const auto matches = session->searchMatches( *search, 0, 20 );
+    REQUIRE( matches.has_value() );
+    const std::vector<LineNumber> expectedMatches = { 1_lnum, 4_lnum, 8_lnum };
+    REQUIRE( *matches == expectedMatches );
+
+    const auto flags = session->lineFlags( info.id, *search, 0_lnum, 10_lcount );
+    REQUIRE( flags.has_value() );
+    REQUIRE( flags->size() == 10 );
+    REQUIRE( ( ( *flags )[ 0 ] & LineFlagMatch ) == 0 );
+    REQUIRE( ( ( *flags )[ 1 ] & LineFlagMatch ) != 0 );
+    REQUIRE( ( ( *flags )[ 2 ] & LineFlagMatch ) == 0 );
+
+    const auto indexed = session->filteredLineIndex( *search, 2_lnum );
+    REQUIRE( indexed.has_value() );
+    REQUIRE( *indexed == 2 );
+    REQUIRE( session->filteredLineIndex( *search, 6_lnum ).has_value() );
+    REQUIRE( !session->filteredLineIndex( *search, 6_lnum ).value().has_value() );
+    const auto floor = session->filteredLineIndexAtOrBefore( *search, 6_lnum );
+    REQUIRE( floor.has_value() );
+    REQUIRE( *floor == 5 );
+
+    const auto maxLength = session->filteredMaxLineLength( *search );
+    REQUIRE( maxLength.has_value() );
+    REQUIRE( *maxLength >= 41_length );
+
+    const auto withoutContext = session->setSearchContext( *search, 0, 0 );
+    REQUIRE( withoutContext.has_value() );
+    REQUIRE( *withoutContext == 3_lcount );
+    const auto onlyBefore = session->setSearchContext( *search, 1, 0 );
+    REQUIRE( onlyBefore.has_value() );
+    REQUIRE( *onlyBefore == 6_lcount );
+
+    REQUIRE( session->setSearchVisibility( *search, false, true, false ).has_value() );
+    REQUIRE( session->getFilteredLineCount( *search ) == 0_lcount );
+    REQUIRE( session->setSearchVisibility( *search, true, true, false ).has_value() );
+    REQUIRE( session->getFilteredLineCount( *search ) == 6_lcount );
+
+    const auto clamped = session->setSearchContext( *search, std::numeric_limits<uint32_t>::max(),
+                                                    std::numeric_limits<uint32_t>::max() );
+    REQUIRE( clamped.has_value() );
+    REQUIRE( *clamped == 10_lcount );
+    REQUIRE( !session->setSearchContext( 424242, 0, 0 ).has_value() );
+}
+
+TEST_CASE( "API context projection follows extendSearch", "[api][context]" )
+{
+    EventCollector collector;
+    auto session = createSession();
+    session->subscribe( collector.handler() );
+    const auto file = writeTempLogFile( { "before", "match one", "after", "gap one", "gap two" } );
+    const auto info = openSyncOrFail( *session, file.path );
+
+    SearchParams params;
+    params.pattern = "match";
+    params.contextBefore = 1;
+    params.contextAfter = 1;
+    const auto search = session->runSearch( info.id, params );
+    REQUIRE( search.has_value() );
+    REQUIRE( waitForSearchDone( *session, *search ) );
+    REQUIRE( session->getFilteredLineCount( *search ) == 3_lcount );
+
+    appendLines( file.path, { "tail", "match two", "end" } );
+    REQUIRE( session->checkFileChanges( info.id ).has_value() );
+    REQUIRE( collector.waitForPumping( "file.reindexed",
+                                       "\"fileId\":" + std::to_string( info.id ) ) );
+    REQUIRE( session->extendSearch( *search, 8_lnum ).has_value() );
+
+    LinesCount displayCount = 0_lcount;
+    LinesCount matchCount = 0_lcount;
+    QElapsedTimer timer;
+    timer.start();
+    while ( timer.elapsed() < kWaitTimeoutMs ) {
+        const auto display = session->getFilteredLineCount( *search );
+        const auto progress = session->searchProgress( *search );
+        if ( display && progress && progress->progress >= 1.0f ) {
+            displayCount = *display;
+            matchCount = progress->total_matches;
+            if ( displayCount == 6_lcount && matchCount == 2_lcount ) {
+                break;
+            }
+        }
+        QThread::msleep( 10 );
+    }
+    REQUIRE( matchCount == 2_lcount );
+    REQUIRE( displayCount == 6_lcount );
+
+    const auto lines = session->filteredLineNumbers( *search, 0, 20 );
+    REQUIRE( lines.has_value() );
+    const std::vector<LineNumber> expected = { 0_lnum, 1_lnum, 2_lnum,
+                                                5_lnum, 6_lnum, 7_lnum };
+    REQUIRE( *lines == expected );
+    REQUIRE( session->setSearchContext( *search, 0, 0 ).has_value() );
+    REQUIRE( session->getFilteredLineCount( *search ) == 2_lcount );
 }

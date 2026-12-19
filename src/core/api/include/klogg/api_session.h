@@ -126,7 +126,7 @@ public:
     // Extend a completed search to a newer end line, scanning only the new
     // range. The caller must use the same pattern/flags as the original
     // search; false/unsupported cases are reported as errors and the caller
-    // falls back to a fresh runSearch.
+    // falls back to a fresh runSearch. The stored context window is kept.
     Result<void> extendSearch( SearchId id, LineNumber toLine );
 
     Result<void> setEncoding( FileId id, const std::string& encoding );
@@ -241,6 +241,10 @@ public:
     // the union line count under the new visibility. Enabling marks mirrors
     // the file's session-level marks into the engine view
     Result<LinesCount> setSearchVisibility( SearchId id, bool matches, bool marks, bool events );
+    // Changes the grep-style context window around matches without rescanning.
+    // Values are normalized to [0, MaxSearchContextLines]. Returns the number of
+    // rows in the current filtered projection.
+    Result<LinesCount> setSearchContext( SearchId id, uint32_t before, uint32_t after );
     // Line count of a search's filtered view under its current visibility
     Result<LinesCount> getFilteredLineCount( SearchId id ) const;
     // Index of a source line in the search's filtered projection (the union
@@ -254,10 +258,10 @@ public:
     // land on the first projected line)
     Result<std::optional<uint64_t>> filteredLineIndexAtOrBefore( SearchId id,
                                                                  LineNumber line ) const;
-    // Max line length within the search's filtered set (matches, marks and
-    // events, visibility-independent), matching LogFilteredData::getMaxLength;
-    // backs the filtered view's horizontal scroll range, so it must not be
-    // approximated with the full-file max
+    // Max line length within the search's filtered set, including active
+    // context rows while Matches is visible; backs the filtered view's
+    // horizontal scroll range, so it must not be approximated with the
+    // full-file max
     Result<LineLength> filteredMaxLineLength( SearchId id ) const;
     Result<void> cancelSearch( SearchId id );
     // Stops an in-flight search but keeps the id valid and the matches found

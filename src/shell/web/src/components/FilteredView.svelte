@@ -4,7 +4,12 @@
   import type { ApiClient } from '../lib/api';
   import { RowSelectionController } from '../lib/selection/selection-controller';
   import type { SelectionSurface } from '../lib/selection/selection-surface';
-  import type { SelectionRange, SelectionSnapshot } from '../lib/selection/types';
+  import {
+    spansContain,
+    spansToKeys,
+    type SelectionSnapshot,
+    type SelectionSpan,
+  } from '../lib/selection/types';
   import { selectionWord } from '../lib/selection/selection-word';
   import { createLineTextCache } from '../lib/line-text-cache';
 import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
@@ -124,7 +129,7 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
   // Absolute indices in the filtered result, not positions in the loaded window:
   // scrolling reloads the window and the selection has to survive that.
   let selection: RowSelectionController | null = null;
-  let selectionRange: SelectionRange | null = null;
+  let selectionSpans: readonly SelectionSpan[] = [];
   let scrollEl: HTMLDivElement;
   let viewportHeight = 0;
   let resizeObserver: ResizeObserver | null = null;
@@ -414,6 +419,10 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
     return !!scrollEl?.contains(document.activeElement);
   }
 
+  export function hasRowSelection(): boolean {
+    return selectionSpans.length > 0;
+  }
+
   /** Desktop Ctrl+A in the search view: every row of the result set. */
   export function selectAll(): void {
     if (total <= 0) {
@@ -436,10 +445,13 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
         return text;
       }
     }
-    if (selectionRange) {
-      const index = Math.min(selectionRange.base, selectionRange.focus) - loadedFrom;
-      if (index >= 0 && index < rows.length) {
-        return rows[index].text;
+    if (selectionSpans.length > 0) {
+      const selectedIndex = rows.findIndex((_row, index) =>
+        spansContain(selectionSpans, absoluteIndex(index)),
+      );
+      const selected = rows[selectedIndex];
+      if (selected) {
+        return selected.text;
       }
     }
     if (selectedLine >= 0) {
@@ -453,19 +465,10 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
    * selected rows of the loaded window, else the current row.
    */
   export function copyTargetLines(): number[] {
-    if (selectionRange) {
-      const start = Math.min(selectionRange.base, selectionRange.focus);
-      const end = Math.max(selectionRange.base, selectionRange.focus);
-      const selected: number[] = [];
-      for (let index = Math.max(0, start - loadedFrom); index < rows.length; index++) {
-        const absolute = loadedFrom + index;
-        if (absolute > end) {
-          break;
-        }
-        if (absolute >= start) {
-          selected.push(rows[index].num);
-        }
-      }
+    if (selectionSpans.length > 0) {
+      const selected = rows
+        .filter((_row, index) => spansContain(selectionSpans, loadedFrom + index))
+        .map((row) => row.num);
       if (selected.length > 0) {
         return selected;
       }
@@ -482,30 +485,32 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
    * selection (Ctrl+A) must map through the result set instead of the window.
    */
   export async function selectionTargetLines(): Promise<number[]> {
-    if (!selectionRange) {
+    if (selectionSpans.length === 0) {
       return copyTargetLines();
     }
-    const start = Math.min(selectionRange.base, selectionRange.focus);
-    const end = Math.max(selectionRange.base, selectionRange.focus);
     const loadedEnd = loadedFrom + rows.length - 1;
-    if (start >= loadedFrom && end <= loadedEnd) {
-      return rows.slice(start - loadedFrom, end - loadedFrom + 1).map((row) => row.num);
+    if (
+      selectionSpans.every((span) => span.start >= loadedFrom && span.end <= loadedEnd)
+    ) {
+      return spansToKeys(selectionSpans).map((index) => rows[index - loadedFrom].num);
     }
     if (searchId === null) {
       // Marks-only projection: the full mark list is already loaded.
-      return allMarks.slice(start, end + 1);
+      return selectionSpans.flatMap((span) => allMarks.slice(span.start, span.end + 1));
     }
     const lines: number[] = [];
     const pageSize = Math.max(1, api.lineChunkSize);
-    for (let from = start; from <= end; from += pageSize) {
-      const count = Math.min(pageSize, end - from + 1);
-      const id = searchId;
-      // Row indices address the visibility projection (marks and matches), not
-      // the pure match array: map through the projection itself.
-      const result = await api.getFilteredLineNumbers(id, from, count);
-      lines.push(...result.lines);
-      if (result.lines.length < count) {
-        break;
+    for (const span of selectionSpans) {
+      for (let from = span.start; from <= span.end; from += pageSize) {
+        const count = Math.min(pageSize, span.end - from + 1);
+        const id = searchId;
+        // Row indices address the visibility projection (marks and matches),
+        // not the pure match array: map through the projection itself.
+        const result = await api.getFilteredLineNumbers(id, from, count);
+        lines.push(...result.lines);
+        if (result.lines.length < count) {
+          break;
+        }
       }
     }
     return lines;
@@ -909,13 +914,6 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
     revealRow(index);
   }
 
-  $: selectionFrom = selectionRange
-    ? Math.min(selectionRange.base, selectionRange.focus)
-    : -1;
-  $: selectionTo = selectionRange
-    ? Math.max(selectionRange.base, selectionRange.focus)
-    : -1;
-
   const emptyRowSelection = { lines: [] as string[], lineCount: 0 };
   let lastSelectionKey = '';
   // Endpoint texts of rows that are not loaded right now: the interval needs
@@ -928,7 +926,7 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
 
   function reportSelection(snapshot: SelectionSnapshot | null): void {
     const key = snapshot
-      ? `${snapshot.start}:${snapshot.end}:${snapshot.startText}:${snapshot.endText}`
+      ? `${JSON.stringify(snapshot.spans)}:${snapshot.startText}:${snapshot.endText}`
       : '';
     if (key === lastSelectionKey) {
       return;
@@ -948,13 +946,13 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
     if (selection) {
       selection.reset();
     } else {
-      selectionRange = null;
+      selectionSpans = [];
     }
   }
 
-  function rowIsSelected(index: number): boolean {
+  function rowIsSelected(spans: readonly SelectionSpan[], index: number): boolean {
     const absolute = absoluteIndex(index);
-    return selectionFrom >= 0 && absolute >= selectionFrom && absolute <= selectionTo;
+    return spansContain(spans, absolute);
   }
 
   function rowIndexAtPoint(clientX: number, clientY: number): number | null {
@@ -1010,8 +1008,8 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
         scrollBy: (direction, step) => stepScroll(direction, step),
         edgeKey: (direction) => edgeIndex(direction),
         endpointText: (key) => rowTextCache.get(key),
-        applyRange: (range) => {
-          selectionRange = range;
+        applySelection: (spans) => {
+          selectionSpans = spans;
         },
         clearNativeSelection: () => window.getSelection()?.removeAllRanges(),
         onCurrentKeyChange: (absolute) => {
@@ -1044,8 +1042,8 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
           }
         },
       },
-      onRangeChange: (range, snapshot) => {
-        selectionRange = range;
+      onRangeChange: (spans, snapshot) => {
+        selectionSpans = spans;
         reportSelection(snapshot);
       },
     });
@@ -1065,9 +1063,7 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
     event.preventDefault();
     selectedLine = row.num;
     const clicked = absoluteIndex(index);
-    let selectFrom = selectionFrom >= 0 ? selectionFrom : clicked;
-    let selectTo = selectionTo >= 0 ? selectionTo : clicked;
-    if (!rowIsSelected(index)) {
+    if (!rowIsSelected(selectionSpans, index)) {
       // A press inside the native portion keeps it (the menu then acts on the
       // selected characters); anywhere else the desktop replaces the portion
       // with the whole line, so the stale native selection is dropped too.
@@ -1075,27 +1071,30 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
         window.getSelection()?.removeAllRanges();
         selection?.selectKey(clicked);
       }
-      selectFrom = clicked;
-      selectTo = clicked;
     }
-    const start = Math.min(selectFrom, selectTo);
-    const end = Math.max(selectFrom, selectTo);
-    // Clamp to the loaded window: the selection itself may reach past it.
-    const covered = rows.slice(
-      Math.max(0, start - loadedFrom),
-      Math.min(rows.length, end - loadedFrom + 1),
-    );
+    const snapshot = selection?.snapshot() ?? null;
+    const activeSpans = selection?.currentRanges ?? [];
+    const covered = rows
+      .map((item, offset) => ({ item, absolute: absoluteIndex(offset) }))
+      .filter(({ absolute }) => spansContain(activeSpans, absolute));
     const selectionRows =
       covered.length > 0
-        ? covered.map((item) => ({ line: item.num, text: item.text }))
+        ? covered.map(({ item }) => ({ line: item.num, text: item.text }))
         : [{ line: row.num, text: row.text }];
+    const sourceSpans: { start: number; end: number }[] = [];
+    for (const selected of selectionRows) {
+      const previous = sourceSpans[sourceSpans.length - 1];
+      if (previous && selected.line === previous.end + 1) {
+        previous.end = selected.line;
+      } else if (!previous || selected.line !== previous.end) {
+        sourceSpans.push({ start: selected.line, end: selected.line });
+      }
+    }
     const payload: SelectionPayload = {
       focusLine: row.num,
       focusText: row.text,
-      range: {
-        start: selectionRows[0].line,
-        end: selectionRows[selectionRows.length - 1].line,
-      },
+      spans: sourceSpans,
+      lineCount: snapshot?.count ?? selectionRows.length,
       rows: selectionRows,
       // A portion only counts while it stays inside the row that was clicked;
       // the press handler already dropped one that landed outside it.
@@ -1255,7 +1254,7 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
   // A within-row drag selection highlights its matches on release, like a
   // double click on a word does.
   async function applyTextSelectionWord(): Promise<void> {
-    if (selection?.currentRange) {
+    if ((selection?.currentRanges.length ?? 0) > 0) {
       return;
     }
     const picked = inlineTextSelection();
@@ -1450,7 +1449,7 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
           <div
             class="filtered-row"
             role="option"
-            aria-selected={rowIsSelected(renderStart + offset)}
+            aria-selected={rowIsSelected(selectionSpans, renderStart + offset)}
             aria-setsize={total}
             aria-posinset={loadedFrom + renderStart + offset + 1}
             tabindex="-1"
@@ -1458,7 +1457,7 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
             data-index={renderStart + offset}
             class:wrapped={wrap}
             class:marked={(row.flags & LineFlagMark) !== 0}
-            class:selected={rowIsSelected(renderStart + offset)}
+            class:selected={rowIsSelected(selectionSpans, renderStart + offset)}
             class:current={selectedLine === row.num}
             style={wrap
               ? `height:${rowHeightFor(row)}px;line-height:${rowHeight}px`

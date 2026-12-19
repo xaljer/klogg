@@ -42,6 +42,7 @@ int httpStatus( api::ErrorCode code );
 // Request parsing. Malformed values throw std::invalid_argument or a
 // nlohmann::json exception; the dispatcher turns both into a 400.
 api::AnsiMode parseAnsiMode( const nlohmann::json& params );
+uint32_t parseSearchContextCount( const nlohmann::json& source, const char* key );
 api::SearchParams parseSearchParams( const nlohmann::json& params );
 api::ViewportOptions parseViewportOptions( const nlohmann::json& params );
 api::HtmlRenderOptions parseHtmlRenderOptions( const nlohmann::json& params );

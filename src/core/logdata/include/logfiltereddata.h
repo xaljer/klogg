@@ -215,6 +215,12 @@ public:
     void setVisibility( Visibility visibility );
     Visibility visibility() const;
 
+    // Grep-style context rows: matches remain the only logical search hits;
+    // these counts only widen the presented result projection.
+    void setContextLines( uint32_t before, uint32_t after );
+    uint32_t contextLinesBefore() const;
+    uint32_t contextLinesAfter() const;
+
     void iterateOverLines( const std::function<void( LineNumber )>& callback ) const;
 
     // RAII read token holding the shared lock on the result arrays: a batch of
@@ -272,6 +278,13 @@ private:
     // Returns whether the line number passed is in our list of matching ones.
     // Caller must hold dataMutex_ (shared or unique).
     bool isLineMatched( LineNumber lineNumber ) const;
+    // Semantic visibility union before context expansion. Caller must hold
+    // dataMutex_.
+    const SearchResultArray& visibleResultArrayUnlocked() const;
+    bool hasContextProjectionUnlocked() const;
+    void rebuildContextLinesUnlocked();
+    void addContextAroundMatchesUnlocked( const SearchResultArray& matches );
+    void refreshDisplayResultUnlocked();
     // Returns wheither the passed line has a mark on it.
     // Caller must hold dataMutex_ (shared or unique).
     bool isLineMarked( LineNumber line ) const;
@@ -296,6 +309,15 @@ private:
     SearchResultArray events_and_matches_;
     SearchResultArray events_and_marks_;
     SearchResultArray events_and_marks_and_matches_;
+
+    // Derived display projection. Semantic match/mark/event arrays above never
+    // include context rows. Only populated while a context window is active.
+    SearchResultArray context_lines_;
+    SearchResultArray display_results_;
+    uint32_t contextLinesBefore_ = 0;
+    uint32_t contextLinesAfter_ = 0;
+    mutable LineLength maxLengthContext_ = 0_length;
+    mutable bool maxLengthContextValid_ = false;
 
     SearchOutputArray activeSearchOutputArray_ = SearchOutputArray::Matches;
 

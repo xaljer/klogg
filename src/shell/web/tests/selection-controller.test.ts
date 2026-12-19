@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { RowSelectionController } from '../src/lib/selection/selection-controller.ts';
+import {
+  RowSelectionController,
+  isPrimarySelectionModifier,
+} from '../src/lib/selection/selection-controller.ts';
 import type { SelectionSurface } from '../src/lib/selection/selection-surface.ts';
-import type { SelectionRange } from '../src/lib/selection/types.ts';
+import type { SelectionSpan } from '../src/lib/selection/types.ts';
 
 class FakeTarget {
   listeners = new Map<string, ((event: any) => void)[]>();
@@ -50,6 +53,8 @@ function pointerEvent(overrides: Record<string, unknown> = {}): any {
     clientX: 10,
     clientY: 10,
     shiftKey: false,
+    ctrlKey: false,
+    metaKey: false,
     defaultPrevented: false,
     propagationStopped: false,
     preventDefault() {
@@ -67,10 +72,13 @@ function mouseEvent(overrides: Record<string, unknown> = {}): any {
   return pointerEvent(overrides);
 }
 
-function createHarness(mode: 'rows-only' | 'rows-or-native') {
+function createHarness(
+  mode: 'rows-only' | 'rows-or-native',
+  primaryModifier?: (event: { ctrlKey: boolean; metaKey: boolean }) => boolean,
+) {
   const element = new FakeTarget();
   const windowTarget = new FakeTarget();
-  const applied: (SelectionRange | null)[] = [];
+  const applied: (readonly SelectionSpan[])[] = [];
   const clicked: number[] = [];
   const doubleClicked: number[] = [];
   let hookCalls = 0;
@@ -88,7 +96,7 @@ function createHarness(mode: 'rows-only' | 'rows-or-native') {
     },
     edgeKey: (direction) => (direction > 0 ? 19 : 0),
     endpointText: (key) => `line-${key}`,
-    applyRange: (range) => applied.push(range),
+    applySelection: (spans) => applied.push(spans),
     onClick: (key) => clicked.push(key),
     onDoubleClick: (key) => doubleClicked.push(key),
     onRowGestureEnd: () => {
@@ -104,6 +112,7 @@ function createHarness(mode: 'rows-only' | 'rows-or-native') {
     onRangeChange: (range) => {
       applied.push(range);
     },
+    primaryModifier,
   });
   controller.attach();
 
@@ -156,11 +165,11 @@ test('rows-only drag commits a range and extends it across rows', () => {
   const harness = createHarness('rows-only');
   try {
     harness.down({ clientY: 20 });
-    assert.deepEqual(harness.controller.currentRange, { base: 1, focus: 1 });
+    assert.deepEqual(harness.controller.currentRanges, [{ start: 1, end: 1 }]);
     assert.equal(harness.controller.snapshot()?.count, 1);
 
     harness.move({ clientY: 100 });
-    assert.deepEqual(harness.controller.currentRange, { base: 1, focus: 5 });
+    assert.deepEqual(harness.controller.currentRanges, [{ start: 1, end: 5 }]);
     assert.equal(harness.controller.snapshot()?.count, 5);
     assert.equal(harness.controller.snapshot()?.startText, 'line-1');
     assert.equal(harness.controller.snapshot()?.endText, 'line-5');
@@ -191,7 +200,7 @@ test('a drag suppresses the following click, a plain click is delivered', () => 
     const click = harness.click({ clientY: 40 });
     assert.equal(click.defaultPrevented, false);
     assert.deepEqual(harness.clicked, [2]);
-    assert.deepEqual(harness.controller.currentRange, { base: 2, focus: 2 });
+    assert.deepEqual(harness.controller.currentRanges, [{ start: 2, end: 2 }]);
   } finally {
     harness.cleanup();
   }
@@ -203,13 +212,13 @@ test('shift extends from the existing anchor instead of replacing it', () => {
     harness.down({ clientY: 20 });
     harness.up();
     harness.click({ clientY: 20 });
-    assert.deepEqual(harness.controller.currentRange, { base: 1, focus: 1 });
+    assert.deepEqual(harness.controller.currentRanges, [{ start: 1, end: 1 }]);
 
     harness.down({ clientY: 100, shiftKey: true });
-    assert.deepEqual(harness.controller.currentRange, { base: 1, focus: 5 });
+    assert.deepEqual(harness.controller.currentRanges, [{ start: 1, end: 5 }]);
 
     harness.move({ clientY: 160, shiftKey: true });
-    assert.deepEqual(harness.controller.currentRange, { base: 1, focus: 8 });
+    assert.deepEqual(harness.controller.currentRanges, [{ start: 1, end: 8 }]);
     harness.up();
   } finally {
     harness.cleanup();
@@ -222,8 +231,8 @@ test('rows-or-native keeps a within-line drag out of row mode', () => {
     harness.down({ clientY: 20, clientX: 10 });
     harness.move({ clientY: 20, clientX: 40 });
     assert.equal(harness.controller.rowDrag, false);
-    assert.equal(harness.controller.currentRange, null);
-    assert.ok(harness.applied.every((range) => range === null));
+    assert.deepEqual(harness.controller.currentRanges, []);
+    assert.ok(harness.applied.every((spans) => spans.length === 0));
     harness.up();
   } finally {
     harness.cleanup();
@@ -236,7 +245,7 @@ test('rows-or-native switches to a row drag on another line', () => {
     harness.down({ clientY: 20 });
     harness.move({ clientY: 60 });
     assert.equal(harness.controller.rowDrag, true);
-    assert.deepEqual(harness.controller.currentRange, { base: 1, focus: 3 });
+    assert.deepEqual(harness.controller.currentRanges, [{ start: 1, end: 3 }]);
     harness.up();
   } finally {
     harness.cleanup();
@@ -248,10 +257,10 @@ test('double click clears the row range before word selection', () => {
   try {
     harness.down({ clientY: 20 });
     harness.up();
-    assert.notEqual(harness.controller.currentRange, null);
+    assert.notEqual(harness.controller.currentRanges.length, 0);
 
     harness.doubleClick({ clientY: 20 });
-    assert.equal(harness.controller.currentRange, null);
+    assert.deepEqual(harness.controller.currentRanges, []);
     assert.deepEqual(harness.doubleClicked, [1]);
   } finally {
     harness.cleanup();
@@ -265,9 +274,86 @@ test('reset clears the range and the applied highlight', () => {
     harness.move({ clientY: 100 });
     harness.up();
     harness.controller.reset();
-    assert.equal(harness.controller.currentRange, null);
+    assert.deepEqual(harness.controller.currentRanges, []);
     assert.equal(harness.controller.snapshot(), null);
-    assert.equal(harness.applied.at(-1), null);
+    assert.deepEqual(harness.applied.at(-1), []);
+  } finally {
+    harness.cleanup();
+  }
+});
+
+test('primary-modifier click toggles non-contiguous rows without clearing the others', () => {
+  const harness = createHarness('rows-only', (event) => event.ctrlKey);
+  try {
+    harness.down({ clientY: 20, ctrlKey: true });
+    harness.up({ clientY: 20 });
+    assert.deepEqual(harness.controller.currentRanges, [{ start: 1, end: 1 }]);
+    assert.equal(harness.controller.snapshot()?.count, 1);
+
+    harness.down({ clientY: 60, ctrlKey: true });
+    harness.up({ clientY: 60 });
+    assert.deepEqual(harness.controller.currentRanges, [
+      { start: 1, end: 1 },
+      { start: 3, end: 3 },
+    ]);
+    assert.equal(harness.controller.snapshot()?.count, 2);
+    assert.equal(harness.controller.contains(2), false);
+
+    harness.down({ clientY: 20, ctrlKey: true });
+    assert.deepEqual(harness.controller.currentRanges, [{ start: 3, end: 3 }]);
+    // The click that follows the handled pointer gesture is swallowed once.
+    const swallowed = harness.click({ clientY: 20, ctrlKey: true });
+    assert.equal(swallowed.defaultPrevented, true);
+    assert.deepEqual(harness.clicked, [1, 3, 1]);
+  } finally {
+    harness.cleanup();
+  }
+});
+
+test('shift extends the toggle anchor without dropping other spans', () => {
+  const harness = createHarness('rows-only', (event) => event.ctrlKey);
+  try {
+    harness.down({ clientY: 20, ctrlKey: true });
+    harness.down({ clientY: 60, ctrlKey: true });
+    harness.down({ clientY: 100, shiftKey: true });
+    assert.deepEqual(harness.controller.currentRanges, [
+      { start: 1, end: 1 },
+      { start: 3, end: 5 },
+    ]);
+    assert.equal(harness.controller.snapshot()?.count, 4);
+    harness.move({ clientY: 140, shiftKey: true, buttons: 1 });
+    assert.deepEqual(harness.controller.currentRanges, [
+      { start: 1, end: 1 },
+      { start: 3, end: 7 },
+    ]);
+    assert.equal(harness.controller.snapshot()?.count, 6);
+    harness.up({ clientY: 140 });
+
+    harness.down({ clientY: 40 });
+    assert.deepEqual(harness.controller.currentRanges, [{ start: 2, end: 2 }]);
+  } finally {
+    harness.cleanup();
+  }
+});
+
+test('the primary modifier is Cmd on macOS and Ctrl elsewhere', () => {
+  assert.equal(isPrimarySelectionModifier({ ctrlKey: true, metaKey: false }, false), true);
+  assert.equal(isPrimarySelectionModifier({ ctrlKey: true, metaKey: false }, true), false);
+  assert.equal(isPrimarySelectionModifier({ ctrlKey: false, metaKey: true }, true), true);
+  assert.equal(isPrimarySelectionModifier({ ctrlKey: false, metaKey: true }, false), false);
+});
+
+test('Cmd-click toggles on a macOS-style controller', () => {
+  const harness = createHarness('rows-only', (event) => event.metaKey);
+  try {
+    harness.down({ clientY: 20 });
+    harness.up({ clientY: 20 });
+    harness.click({ clientY: 20 });
+    harness.down({ clientY: 80, metaKey: true });
+    assert.deepEqual(harness.controller.currentRanges, [
+      { start: 1, end: 1 },
+      { start: 4, end: 4 },
+    ]);
   } finally {
     harness.cleanup();
   }

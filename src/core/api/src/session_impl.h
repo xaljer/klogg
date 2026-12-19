@@ -218,6 +218,7 @@ public:
     Result<void> watchFileOnWorker( FileId id, bool enabled );
     Result<void> checkFileChangesOnWorker( FileId id );
     Result<void> extendSearchOnWorker( SearchId id, LineNumber toLine );
+    Result<LinesCount> setSearchContextOnWorker( SearchId id, uint32_t before, uint32_t after );
     Result<void> setEncodingOnWorker( FileId id, const std::string& encoding );
     Result<void> setEncodingAsyncOnWorker( FileId id, const std::string& encoding,
                                            FileCallback onDone );

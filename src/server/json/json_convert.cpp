@@ -292,6 +292,27 @@ api::AnsiMode parseAnsiMode( const json& params )
     throw std::invalid_argument( "unknown ansi mode: " + text );
 }
 
+uint32_t parseSearchContextCount( const json& source, const char* key )
+{
+    if ( !source.contains( key ) || source[ key ].is_null() ) {
+        return 0;
+    }
+    const auto& value = source[ key ];
+    if ( !value.is_number_integer() ) {
+        throw std::invalid_argument( std::string( key ) + " must be an integer" );
+    }
+    const auto count = value.is_number_unsigned()
+                           ? value.get<uint64_t>()
+                           : static_cast<uint64_t>( value.get<int64_t>() );
+    if ( ( !value.is_number_unsigned() && value.get<int64_t>() < 0 )
+         || count > api::MaxSearchContextLines ) {
+        throw std::invalid_argument(
+            std::string( key ) + " must be between 0 and "
+            + std::to_string( api::MaxSearchContextLines ) );
+    }
+    return static_cast<uint32_t>( count );
+}
+
 api::SearchParams parseSearchParams( const json& params )
 {
     const auto& source = params.at( "params" );
@@ -303,6 +324,8 @@ api::SearchParams parseSearchParams( const json& params )
     result.isBoolean = source.value( "isBoolean", false );
     result.fromLine = optionalLine( source, "fromLine" );
     result.toLine = optionalLine( source, "toLine" );
+    result.contextBefore = parseSearchContextCount( source, "contextBefore" );
+    result.contextAfter = parseSearchContextCount( source, "contextAfter" );
     if ( source.contains( "maxResults" ) && !source[ "maxResults" ].is_null() ) {
         result.maxResults = source[ "maxResults" ].get<uint32_t>();
     }

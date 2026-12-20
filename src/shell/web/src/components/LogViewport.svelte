@@ -24,7 +24,6 @@
     spansToKeys,
     type SelectionSpan,
   } from '../lib/selection/types';
-  import { toHtmlColor } from '../lib/highlighters';
   import { createLineTextCache } from '../lib/line-text-cache';
 import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
   import { DEFAULT_LINE_HEIGHT } from '../lib/typography';
@@ -306,8 +305,7 @@ import { viewportWindow } from '../lib/viewport-fetch';
   function rowAnsi(row: VisualRow, cols: number): string {
     const line = row.line;
     const text = row.text;
-    const isCurrent = currentLine !== null && line.lineNumber === currentLine;
-    const rowBack = isCurrent ? palette.currentLineBack : line.backColor;
+    const rowBack = line.backColor;
     const chunks: {
       start: number;
       length: number;
@@ -355,7 +353,7 @@ import { viewportWindow } from '../lib/viewport-fetch';
       out += sgr(line.foreColor, rowBack) + sanitizeForTerminal(text.slice(cursor));
     }
 
-    if (isCurrent || (line.backColor && line.backColor !== palette.base)) {
+    if (line.backColor && line.backColor !== palette.base) {
       out +=
         sgr(line.foreColor, rowBack) +
         ' '.repeat(Math.max(0, cols - 1 - textCells(text)));
@@ -484,43 +482,17 @@ import { viewportWindow } from '../lib/viewport-fetch';
     return rowMap[rowIndex]?.line.lineNumber ?? null;
   }
 
-  function visibleRowsOf(startLine: number, endLine: number): { firstRow: number; lastRow: number } {
-    let firstRow = Number.MAX_SAFE_INTEGER;
-    let lastRow = -1;
-    for (let index = 0; index < rowMap.length; index++) {
-      const lineNumber = rowMap[index].line.lineNumber;
-      if (lineNumber >= startLine && lineNumber <= endLine) {
-        firstRow = Math.min(firstRow, index);
-        lastRow = Math.max(lastRow, index);
-      }
-    }
-    return { firstRow, lastRow };
-  }
-
-  // Re-applies row selection to what is on screen. A single contiguous range
-  // keeps xterm's native row selection so existing copy/column behavior stays
-  // unchanged. Several disjoint ranges use a dedicated overlay because xterm
-  // can natively represent only one contiguous selection.
+  // Row ranges are painted by the same DOM overlay the filtered view's
+  // .filtered-row.selected uses. xterm's native selection stays reserved for
+  // word/column (portion) selections so both views show the same row colour.
   function applyRowSelection(spans: readonly SelectionSpan[]): void {
     if (!term) {
       return;
     }
+    term.clearSelection();
     if (spans.length === 0) {
       selectedLinesEl?.replaceChildren();
-      term.clearSelection();
-      updateSelection();
-      return;
-    }
-    if (spans.length === 1) {
-      selectedLinesEl?.replaceChildren();
-      const { firstRow, lastRow } = visibleRowsOf(spans[0].start, spans[0].end);
-      if (firstRow <= lastRow) {
-        term.selectLines(firstRow, lastRow);
-      } else {
-        term.clearSelection();
-      }
     } else {
-      term.clearSelection();
       layoutSelectedLines();
     }
     updateSelection();
@@ -531,7 +503,7 @@ import { viewportWindow } from '../lib/viewport-fetch';
       return;
     }
     const spans = selection?.currentRanges ?? [];
-    if (spans.length <= 1 || rowMap.length === 0) {
+    if (spans.length === 0 || rowMap.length === 0) {
       selectedLinesEl.replaceChildren();
       return;
     }
@@ -541,11 +513,16 @@ import { viewportWindow } from '../lib/viewport-fetch';
       return;
     }
     const screenRect = screen.getBoundingClientRect();
-    const hostRect = host.getBoundingClientRect();
+    const viewportRect = viewportEl.getBoundingClientRect();
     const rowHeight = term.rows > 0 ? screenRect.height / term.rows : 18;
     const runs: { first: number; last: number }[] = [];
     rowMap.forEach((row, index) => {
       if (!spansContain(spans, row.line.lineNumber)) {
+        return;
+      }
+      // The current-line overlay already paints this row's band; stacking the
+      // selection tint under it would make the row darker than the filtered view.
+      if (row.line.lineNumber === currentLine) {
         return;
       }
       const previous = runs[runs.length - 1];
@@ -555,18 +532,15 @@ import { viewportWindow } from '../lib/viewport-fetch';
         runs.push({ first: index, last: index });
       }
     });
-    selectedLinesEl.style.setProperty(
-      '--multi-selection-bg',
-      toHtmlColor(palette.selectionBack),
-    );
     selectedLinesEl.replaceChildren(
       ...runs.map((run) => {
         const row = document.createElement('div');
         row.className = 'selected-line-overlay-row';
-        row.style.top = `${screenRect.top - hostRect.top + run.first * rowHeight}px`;
+        row.style.top = `${screenRect.top - viewportRect.top + run.first * rowHeight}px`;
         row.style.height = `${(run.last - run.first + 1) * rowHeight}px`;
-        row.style.left = `${screenRect.left - hostRect.left}px`;
-        row.style.width = `${screenRect.width}px`;
+        // The band spans the whole pane, including the line number column.
+        row.style.left = '0px';
+        row.style.width = `${viewportRect.width}px`;
         return row;
       }),
     );
@@ -794,6 +768,17 @@ import { viewportWindow } from '../lib/viewport-fetch';
     return (selection?.currentRanges.length ?? 0) > 0;
   }
 
+  /**
+   * Text selected directly in xterm (word or column), without the frame
+   * padding. Row ranges go through copyTargetLines instead.
+   */
+  export function nativeSelectionText(): string {
+    if ((selection?.currentRanges.length ?? 0) > 0 || !term?.hasSelection()) {
+      return '';
+    }
+    return selectedText();
+  }
+
   export function clearSelection(): void {
     selection?.clear();
     term?.clearSelection();
@@ -870,15 +855,16 @@ import { viewportWindow } from '../lib/viewport-fetch';
       return;
     }
     const screenRect = screen.getBoundingClientRect();
-    const hostRect = host.getBoundingClientRect();
+    const viewportRect = viewportEl.getBoundingClientRect();
     const rowHeight = term.rows > 0 ? screenRect.height / term.rows : 18;
     const first = indices[0];
     const last = indices[indices.length - 1];
     currentLineEl.style.display = 'block';
-    currentLineEl.style.top = `${screenRect.top - hostRect.top + first * rowHeight}px`;
+    currentLineEl.style.top = `${screenRect.top - viewportRect.top + first * rowHeight}px`;
     currentLineEl.style.height = `${(last - first + 1) * rowHeight}px`;
-    currentLineEl.style.left = `${screenRect.left - hostRect.left}px`;
-    currentLineEl.style.width = `${screenRect.width}px`;
+    // The band starts at the pane edge and covers the line number column too.
+    currentLineEl.style.left = '0px';
+    currentLineEl.style.width = `${viewportRect.width}px`;
   }
 
   function layoutMarkedLines() {
@@ -994,6 +980,21 @@ import { viewportWindow } from '../lib/viewport-fetch';
     return (term?.getSelection() ?? '').replace(/[ \t]+$/gm, '');
   }
 
+  // Row ranges are no longer an xterm selection, so build their text from the
+  // loaded rows. Wrapped parts of one source line stay concatenated.
+  function rowSelectionText(spans: readonly SelectionSpan[]): string {
+    const byLine = new Map<number, string>();
+    for (const row of rowMap) {
+      if (spansContain(spans, row.line.lineNumber)) {
+        byLine.set(row.line.lineNumber, (byLine.get(row.line.lineNumber) ?? '') + row.text);
+      }
+    }
+    return [...byLine.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .map(([, text]) => text)
+      .join('\n');
+  }
+
   function updateSelection() {
     if (!term) {
       return;
@@ -1003,7 +1004,7 @@ import { viewportWindow } from '../lib/viewport-fetch';
     const rowSelection = selection?.snapshot();
     if (rowSelection) {
       dispatch('selection', {
-        text: selectedText(),
+        text: rowSelectionText(rowSelection.spans),
         range: $t('selection.lines', { count: rowSelection.count.toLocaleString() }),
         lines: [rowSelection.startText, rowSelection.endText],
         lineCount: rowSelection.count,
@@ -1841,26 +1842,25 @@ import { viewportWindow } from '../lib/viewport-fetch';
     role="application"
     aria-label={$t('logView.aria')}
   >
-    <div class="selected-lines-overlay" bind:this={selectedLinesEl}></div>
     <div class="word-hits-overlay" bind:this={wordHitsEl}></div>
     <div class="marked-lines-overlay" bind:this={markedLinesEl}></div>
-    <div class="current-line-overlay" bind:this={currentLineEl}></div>
   </div>
+  <div class="selected-lines-overlay" bind:this={selectedLinesEl}></div>
+  <div class="current-line-overlay" bind:this={currentLineEl}></div>
 
   {#if loadingVisible}
     <div class="viewport-loading">{$t('logView.loading')}</div>
   {/if}
   {#if !wrap}
     <div class="hscroll">
-      <span>{$t('logView.column')}</span>
       <input
         type="range"
+        aria-label={$t('logView.horizontalScroll')}
         min="0"
         max={horizontalLimit}
         bind:value={hOffset}
         on:input={() => scheduleRender(true)}
       />
-      <span>{hOffset}</span>
     </div>
   {/if}
 </div>

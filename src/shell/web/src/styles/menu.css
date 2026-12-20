@@ -1,0 +1,221 @@
+/* ----------------------------------------------------------- context menu */
+
+.context-menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  z-index: var(--z-menu);
+  min-width: 210px;
+  padding: 4px;
+  overflow: visible;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-overlay);
+  background: var(--surface);
+  box-shadow: var(--shadow-popover);
+}
+
+.context-submenu-host {
+  position: relative;
+}
+
+.context-submenu {
+  position: absolute;
+  top: -5px;
+  left: calc(100% - 2px);
+  z-index: var(--z-submenu);
+  min-width: 190px;
+  max-height: min(70vh, 430px);
+  padding: 4px;
+  overflow-y: auto;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-overlay);
+  background: var(--surface);
+  box-shadow: var(--shadow-popover);
+}
+
+.context-submenu.flip {
+  left: auto;
+  right: calc(100% - 2px);
+}
+
+.context-submenu.up {
+  top: auto;
+  bottom: -5px;
+}
+
+.context-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  width: 100%;
+  height: var(--menu-item-h);
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-item);
+  background: transparent;
+  color: var(--text);
+  font-size: var(--text-sm);
+  text-align: left;
+}
+
+.context-item-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.context-item.has-children.open,
+.context-item.has-children:hover:not(:disabled) {
+  background: var(--accent-bg);
+  color: var(--accent-text);
+}
+
+.context-item.checked .context-check {
+  visibility: visible;
+}
+
+.context-check {
+  display: inline-flex;
+  width: 12px;
+  color: var(--text);
+}
+
+.context-swatch {
+  flex: none;
+  width: 11px;
+  height: 11px;
+  border: 1px solid rgba(0, 0, 0, 0.28);
+  border-radius: 2px;
+}
+
+.context-grid-block {
+  padding: 2px 4px 4px;
+}
+
+.context-grid-title {
+  padding: 2px 5px 4px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.context-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.context-grid-cell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--menu-item-h);
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-item);
+  background: transparent;
+  color: var(--text);
+  font-size: var(--text-xs);
+}
+
+.context-grid-cell:hover:not(:disabled),
+.context-grid-cell:focus:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.context-grid-cell.checked {
+  border-color: transparent;
+  background: var(--menu-selected-bg);
+  color: var(--text);
+}
+
+.context-grid-cell.checked:hover:not(:disabled),
+.context-grid-cell.checked:focus:not(:disabled) {
+  background: var(--menu-selected-hover-bg);
+}
+
+.context-grid-cell:disabled {
+  color: var(--muted);
+  opacity: 0.55;
+}
+
+.context-grid-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: var(--radius-control);
+  font: 600 11px/1 var(--font-ui);
+}
+
+.context-grid-chip.none {
+  background: transparent;
+  color: var(--muted);
+}
+
+.context-grid-cell:hover:not(:disabled) .context-grid-chip.none,
+.context-grid-cell:focus:not(:disabled) .context-grid-chip.none {
+  color: var(--text);
+}
+
+.context-item:hover:not(:disabled),
+.context-item:focus:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.context-item:hover:not(:disabled) .context-check,
+.context-item:focus:not(:disabled) .context-check {
+  color: var(--text);
+}
+
+.context-item.checked:not(:disabled) {
+  background: var(--menu-selected-bg);
+}
+
+.context-item.checked:hover:not(:disabled),
+.context-item.checked:focus:not(:disabled) {
+  background: var(--menu-selected-hover-bg);
+}
+
+.context-item.has-children.open .context-shortcut {
+  color: var(--accent-sub);
+}
+
+.context-item:disabled {
+  color: var(--muted);
+  opacity: 0.6;
+}
+
+.context-shortcut {
+  color: var(--muted);
+  font: 10px/1 'Cascadia Mono', Consolas, monospace;
+}
+
+.context-separator {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--border-strong);
+}
+
+/* The row highlight follows the focus, so a menu never shows two active rows. */
+.context-item:focus,
+.context-grid-cell:focus {
+  outline: none;
+}
+
+.context-swatches {
+  display: inline-flex;
+  gap: 2px;
+}
+
+.context-swatches i {
+  width: 10px;
+  height: 10px;
+  border: 1px solid rgba(0, 0, 0, 0.28);
+  border-radius: 3px;
+}

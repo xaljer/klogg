@@ -1,4 +1,10 @@
-import type { HighlightRule, HighlighterSet, QuickHighlighterDef } from './types';
+import type { ThemeDefinition } from './theme';
+import type {
+  HighlightRule,
+  HighlighterSet,
+  QuickHighlighterDef,
+  RuleSeverity,
+} from './types';
 
 const SETS_KEY = 'klogg.web.highlighterSets';
 // Legacy flat rule list from before named sets existed; migrated on first load.
@@ -32,10 +38,11 @@ export const DEFAULT_HIGHLIGHT_RULES: HighlightRule[] = [
     color: '#fff38ba8',
     backColor: '',
     useThemeBack: true,
-    onlyMatch: false,
+    onlyMatch: true,
     variateColors: false,
     colorVariance: 15,
     enabled: true,
+    severity: 'error',
   },
   {
     name: 'WARN',
@@ -45,10 +52,11 @@ export const DEFAULT_HIGHLIGHT_RULES: HighlightRule[] = [
     color: '#fff9e2af',
     backColor: '',
     useThemeBack: true,
-    onlyMatch: false,
+    onlyMatch: true,
     variateColors: false,
     colorVariance: 15,
     enabled: true,
+    severity: 'warning',
   },
 ];
 
@@ -114,13 +122,41 @@ function text(value: unknown, fallback: string): string {
   return typeof value === 'string' ? value : fallback;
 }
 
+// Rules stored before severity colours followed the theme. One that still
+// holds its old default values adopts the token; anything the user touched
+// keeps its own colours.
+const LEGACY_SEVERITY_RULES: { pattern: string; color: string; severity: RuleSeverity }[] = [
+  { pattern: '\\bERROR\\b', color: '#fff38ba8', severity: 'error' },
+  { pattern: '\\bWARN(?:ING)?\\b', color: '#fff9e2af', severity: 'warning' },
+];
+
+function legacySeverity(rule: HighlightRule): RuleSeverity | undefined {
+  const legacy = LEGACY_SEVERITY_RULES.find(
+    (entry) =>
+      entry.pattern === rule.pattern && entry.color.toLowerCase() === rule.color.toLowerCase(),
+  );
+  if (!legacy) {
+    return undefined;
+  }
+  const untouched =
+    rule.useRegex &&
+    rule.caseSensitive &&
+    rule.backColor === '' &&
+    rule.useThemeBack &&
+    !rule.onlyMatch &&
+    !rule.variateColors &&
+    rule.colorVariance === 15 &&
+    rule.enabled;
+  return untouched ? legacy.severity : undefined;
+}
+
 export function normalizeRule(value: unknown): HighlightRule | null {
   if (!value || typeof value !== 'object') {
     return null;
   }
   const source = value as Record<string, unknown>;
   const defaults = createHighlightRule();
-  return {
+  const rule: HighlightRule = {
     name: text(source.name, defaults.name),
     pattern: text(source.pattern, defaults.pattern),
     useRegex: bool(source.useRegex, defaults.useRegex),
@@ -136,6 +172,16 @@ export function normalizeRule(value: unknown): HighlightRule | null {
         : defaults.colorVariance,
     enabled: bool(source.enabled, defaults.enabled),
   };
+  const legacy = source.severity === undefined ? legacySeverity(rule) : undefined;
+  const severity =
+    source.severity === 'error' || source.severity === 'warning' ? source.severity : legacy;
+  if (severity) {
+    rule.severity = severity;
+    if (legacy) {
+      rule.onlyMatch = true;
+    }
+  }
+  return rule;
 }
 
 export function normalizeSet(value: unknown): HighlighterSet | null {
@@ -155,9 +201,15 @@ export function activeSet(store: HighlighterStore): HighlighterSet | null {
   return store.sets.find((set) => set.id === store.activeSetId) ?? store.sets[0] ?? null;
 }
 
+/** A severity rule follows the theme; every other rule keeps its own colour. */
+export function resolveRuleColors(rule: HighlightRule, theme: ThemeDefinition): HighlightRule {
+  return rule.severity ? { ...rule, color: theme.severity[rule.severity] } : rule;
+}
+
 /** Rules the viewport should receive: the active set only, in list order. */
-export function activeRules(store: HighlighterStore): HighlightRule[] {
-  return activeSet(store)?.rules ?? [];
+export function activeRules(store: HighlighterStore, theme?: ThemeDefinition): HighlightRule[] {
+  const rules = activeSet(store)?.rules ?? [];
+  return theme ? rules.map((rule) => resolveRuleColors(rule, theme)) : rules;
 }
 
 /** Empty when the rule can be used, otherwise why it cannot. */

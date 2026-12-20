@@ -1,0 +1,97 @@
+/* lib/theme.ts writes these tokens; the values below only cover the first paint
+   before the saved theme is applied. Derived tokens reference the base ones so
+   every theme gets matching borders and hover tints. */
+:root {
+  --bg: #1e1e2e;
+  --surface: #313244;
+  --surface-2: #292938;
+  --overlay: #45475a;
+  --text: #cdd6f4;
+  --sub: #a6adc8;
+  --muted: #7f849c;
+  --faint: #4a4d63;
+  --blue: #89b4fa;
+  --mark: #74c7ec;
+  --green: #a6e3a1;
+  --red: #f38ba8;
+  --yellow: #f9e2af;
+  --yellow-ink: #f9e2af;
+  --search-match-bg: #f9e2af;
+  --search-match-fg: #1e1e2e;
+  --mauve: #cba6f7;
+  --gutter-bg: #181825;
+  --accent-bg: #404e6f;
+  --accent-border: #58709e;
+  --accent-hover: #4b5883;
+  --accent-text: #eef3ff;
+  --accent-sub: #c3cdf0;
+  --on-highlight: #1e1e2e;
+  --error-bg: #3a2028;
+  --error-border: #6d2c3a;
+  --error-text: #f5c2cf;
+  --backdrop: rgba(10, 10, 18, 0.62);
+  --shadow-color: rgba(0, 0, 0, 0.45);
+  --word-highlight-bg: var(--blue);
+  --word-highlight-fg: var(--on-highlight);
+  --border: color-mix(in srgb, var(--overlay) 62%, transparent);
+  --border-strong: color-mix(in srgb, var(--overlay) 78%, transparent);
+  --tint: color-mix(in srgb, var(--blue) 6%, transparent);
+  --hover-tint: color-mix(in srgb, var(--blue) 10%, transparent);
+  color-scheme: dark;
+}
+
+/* Structure and semantics. Control sizes, radii, spacing and every state colour
+   come from here, so the areas cannot drift apart. */
+:root {
+  --control-h-sm: 20px;
+  --control-h-md: 24px;
+  --control-h-lg: 28px;
+  --menu-item-h: 26px;
+  --settings-control-w: 220px;
+  --radius-item: 4px;
+  --radius-control: 6px;
+  --radius-overlay: 10px;
+  --radius-pill: 999px;
+  --space-1: 4px;
+  --space-2: 6px;
+  --space-3: 8px;
+  --space-4: 12px;
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-md: 13px;
+  --text-lg: 15px;
+  --font-ui: system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: 'Cascadia Mono', Consolas, monospace;
+  --z-dialog: 50;
+  --z-notice: 70;
+  --z-menu: 80;
+  --z-submenu: 90;
+  --z-popover: 100;
+  --motion-fast: 120ms;
+  --motion-enter: 120ms;
+  --motion-exit: 90ms;
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-in: cubic-bezier(0.4, 0, 1, 1);
+  /* Two elevation levels: a surface that floats over content, and a dialog. */
+  --shadow-popover: 0 8px 24px var(--shadow-color);
+  --shadow-modal: 0 26px 80px var(--shadow-color);
+
+  --hover: color-mix(in srgb, var(--text) 7%, transparent);
+  --selected: var(--accent-bg);
+  --selected-text: var(--accent-text);
+  --focus-ring: var(--blue);
+  --disabled-opacity: 0.45;
+  --danger: var(--red);
+  --warning: var(--yellow-ink);
+  --success: var(--green);
+  --match-bg: var(--search-match-bg);
+  --match-fg: var(--search-match-fg);
+  --current-line: var(--yellow-ink);
+  /* The band a selected row and the cursor row share. */
+  --row-selected: color-mix(in srgb, var(--blue) 38%, transparent);
+  /* Quiet controls: hover surfaces and the selected state of menu choices. */
+  --menu-selected-bg: color-mix(in srgb, var(--blue) 14%, transparent);
+  --menu-selected-hover-bg: color-mix(in srgb, var(--blue) 22%, transparent);
+  --scrollbar-thumb: color-mix(in srgb, var(--text) 22%, transparent);
+  --scrollbar-thumb-hover: color-mix(in srgb, var(--text) 36%, transparent);
+}

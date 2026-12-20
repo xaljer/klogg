@@ -5,6 +5,7 @@
   import type { ApiClient } from '../lib/api';
   import { notify } from '../lib/notice';
   import { flagColor, sampleLines } from '../lib/minimap-buckets';
+  import { toHtmlColor } from '../lib/highlighters';
 
   export let api: ApiClient;
   export let fileId: number | null = null;
@@ -160,7 +161,8 @@
     }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, width, height);
-    ctx.fillStyle = palette.base;
+    // The palette is #aarrggbb; a canvas fillStyle reads eight digits as #rrggbbaa.
+    ctx.fillStyle = toHtmlColor(palette.base);
     ctx.fillRect(0, 0, width, height);
     if (total <= 0) {
       return;
@@ -179,13 +181,16 @@
     }
 
     const top = (first / total) * height;
-    const viewHeight = Math.max(3, (visible / total) * height);
-    ctx.globalAlpha = 0.2;
-    ctx.fillStyle = palette.selectionBack;
+    // The viewport thumb has to stay visible on a 24px strip, so it keeps a
+    // minimum height and a solid outline.
+    const viewHeight = Math.max(8, (visible / total) * height);
+    ctx.globalAlpha = 0.3;
+    ctx.fillStyle = toHtmlColor(palette.selectionBack);
     ctx.fillRect(0, top, width, viewHeight);
     ctx.globalAlpha = 1;
-    ctx.strokeStyle = palette.selectionBack;
-    ctx.strokeRect(0.5, top + 0.5, width - 1, Math.max(2, viewHeight - 1));
+    ctx.strokeStyle = toHtmlColor(palette.selectionBack);
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(0.75, top + 0.75, width - 1.5, Math.max(2, viewHeight - 1.5));
   }
 
   function seek(event: { clientY: number }): void {

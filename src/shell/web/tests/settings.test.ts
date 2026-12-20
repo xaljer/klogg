@@ -21,6 +21,7 @@ beforeEach(() => {
 
 test('settings defaults include the current search and highlight options', () => {
   const settings = defaultSettings();
+  assert.equal(settings.theme, 'nord-light');
   assert.equal(settings.autoRunSearch, true);
   assert.equal(settings.chipMode, true);
   assert.equal(settings.liveSearch, true);
@@ -68,7 +69,21 @@ test('settings clamp numbers, validate colors and keep booleans', () => {
   assert.equal(settings.autoRunSearch, false);
   assert.equal(settings.defaultSearchRegex, false);
   assert.equal(settings.language, 'auto');
-  assert.equal(settings.theme, 'mocha');
+  assert.equal(settings.theme, 'nord-light');
+});
+
+test('a profile written before the selection highlight followed the theme', () => {
+  localStorage.setItem(
+    KEY,
+    JSON.stringify({ wordHighlightBackground: '#89b4fa', wordHighlightForeground: '#1e1e2e' }),
+  );
+  assert.equal(loadSettings().customWordHighlightColors, false);
+
+  localStorage.setItem(
+    KEY,
+    JSON.stringify({ wordHighlightBackground: '#123456', wordHighlightForeground: '#1e1e2e' }),
+  );
+  assert.equal(loadSettings().customWordHighlightColors, true);
 });
 
 test('live search and the larger history range round-trip', () => {
@@ -137,7 +152,7 @@ test('settings keep any registered theme and reject unknown ones', () => {
     assert.equal(loadSettings().theme, theme);
   }
   localStorage.setItem(KEY, JSON.stringify({ theme: 'solarized' }));
-  assert.equal(loadSettings().theme, 'mocha');
+  assert.equal(loadSettings().theme, 'nord-light');
 });
 
 test('ansi processing keeps every known mode and survives a reload', () => {

@@ -1,0 +1,231 @@
+/* ---------------------------------------------------------------- toolbar */
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: calc(var(--control-h-lg) + 6px);
+  padding: 3px 8px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.toolbar-group {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  padding-right: 4px;
+  border-right: 1px solid var(--border);
+}
+
+.toolbar-group.recorder-group {
+  border-right: 0;
+}
+
+.recorder-select {
+  max-width: 128px;
+  height: var(--control-h-md);
+  padding: 0 4px;
+  font-size: var(--text-xs);
+}
+
+.recorder-action.bound {
+  border-color: color-mix(in srgb, var(--green) 45%, transparent);
+  background: color-mix(in srgb, var(--green) 12%, transparent);
+  color: var(--green);
+}
+
+.recorder-action.recording {
+  border-color: color-mix(in srgb, var(--red) 55%, transparent);
+  background: color-mix(in srgb, var(--red) 22%, transparent);
+  color: var(--red);
+}
+
+.toolbar-file {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 38vw;
+  height: var(--control-h-md);
+  padding: 0 4px 0 8px;
+  border: 1px solid var(--overlay);
+  border-radius: var(--radius-control);
+  background: var(--bg);
+  color: var(--text);
+  font: var(--text-sm) / 1 var(--font-mono);
+}
+
+.file-chip-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chip-close {
+ 
+ 
+ 
+ 
+  color: var(--muted);
+ 
+}
+
+.chip-close:hover {
+  color: var(--red);
+  background: transparent;
+}
+
+.toolbar-info.size-info {
+  width: 6em;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.toolbar-info.date-info {
+  width: 13.5em;
+  font-variant-numeric: tabular-nums;
+}
+
+.toolbar-info.encoding-info {
+  width: 5.5em;
+}
+
+.toolbar-info {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.favorite-toggle {
+  color: var(--yellow-ink);
+ 
+}
+
+.favorite-toggle.active {
+  background: color-mix(in srgb, var(--yellow) 18%, transparent);
+  color: var(--yellow-ink);
+}
+
+.encoding-select {
+  flex: none;
+  min-width: 5.5em;
+  max-width: 160px;
+  color: var(--sub);
+  font-size: var(--text-xs);
+}
+
+.toolbar-info.selection {
+  max-width: 190px;
+  color: var(--sub);
+}
+
+.toolbar-info.muted {
+  color: var(--muted);
+}
+
+.toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.toolbar-position {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.toolbar-position .toolbar-info {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.toolbar-position .toolbar-info:first-child {
+  width: 11em;
+}
+
+.toolbar-position .toolbar-info:nth-child(2) {
+  width: 6em;
+}
+
+.toolbar-message {
+  max-width: 260px;
+  overflow: hidden;
+  color: var(--sub);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.go-line {
+  width: 64px;
+  font: var(--text-xs) / 1 var(--font-mono);
+}
+
+.connection {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+.dot.online {
+  background: var(--green);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--green) 55%, transparent);
+}
+
+.dot.reconnecting {
+  background: var(--yellow);
+}
+
+.dot.offline {
+  background: var(--red);
+}
+
+// Narrow windows shed the file information before the path chip shrinks to
+// nothing: modified date, then size, then encoding, then the mark navigation.
+@media (max-width: 1180px) {
+  .toolbar .date-info {
+    display: none;
+  }
+}
+
+@media (max-width: 1000px) {
+  .toolbar .size-info {
+    display: none;
+  }
+}
+
+@media (max-width: 860px) {
+  .toolbar .encoding-select,
+  .toolbar .encoding-info {
+    display: none;
+  }
+}
+
+@media (max-width: 760px) {
+  .toolbar .toolbar-position .nav,
+  .toolbar .go-line {
+    display: none;
+  }
+}

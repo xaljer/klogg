@@ -27,6 +27,7 @@ const { createServerManager, localServerUrl } = require('./server.cjs');
 const { registerFileDialogs } = require('./file-dialogs.cjs');
 const { buildWindowUrl, nextWindowId } = require('./window-url.cjs');
 const { loadWindowState, saveWindowState } = require('./window-state.cjs');
+const { windowTitle } = require('./window-title.cjs');
 const { fileArguments } = require('./cli-args.cjs');
 
 const userDataDir = resolveUserDataDir({
@@ -268,7 +269,7 @@ function createWindow({ id, file = '', bounds, url = '' }) {
     minHeight: 420,
     show: false,
     backgroundColor: windowBackgroundColor(),
-    title: 'klogg',
+    title: windowTitle(app.getVersion()),
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
@@ -281,6 +282,8 @@ function createWindow({ id, file = '', bounds, url = '' }) {
 
   windows.set(id, win);
   win.setMenu(null);
+  // Keep the native caption versioned even though the web page sets its own title.
+  win.on('page-title-updated', (event) => event.preventDefault());
   applyNavigationPolicy(win);
 
   win.webContents.on('before-input-event', (event, input) => {

@@ -17,6 +17,7 @@ import {
   toApiColor,
   toHtmlColor,
 } from '../src/lib/highlighters.ts';
+import { themes } from '../src/lib/theme.ts';
 import { installMemoryStorage } from './support/local-storage.ts';
 
 const memory = installMemoryStorage();
@@ -116,4 +117,55 @@ test('color conversion supports desktop #AARRGGBB and HTML #RRGGBB', () => {
   assert.equal(toHtmlColor('#ff89b4fa'), '#89b4fa');
   assert.equal(toHtmlColor('#89b4fa'), '#89b4fa');
   assert.equal(toHtmlColor('invalid'), '#f38ba8');
+});
+
+const LEGACY_WARN_RULE = {
+  name: 'WARN',
+  pattern: '\\bWARN(?:ING)?\\b',
+  useRegex: true,
+  caseSensitive: true,
+  color: '#fff9e2af',
+  backColor: '',
+  useThemeBack: true,
+  onlyMatch: false,
+  variateColors: false,
+  colorVariance: 15,
+  enabled: true,
+};
+
+function storeWithRule(rule: unknown) {
+  localStorage.setItem(
+    'klogg.web.highlighterSets',
+    JSON.stringify({
+      sets: [{ id: 'set-default', name: 'Default', rules: [rule] }],
+      activeSetId: 'set-default',
+    }),
+  );
+  return loadHighlighterStore().sets[0].rules[0];
+}
+
+test('severity rules take the theme colour and paint only the match', () => {
+  const store = loadHighlighterStore();
+  const latte = themes.latte;
+  const rules = activeRules(store, latte);
+  assert.equal(rules[0].severity, 'error');
+  assert.equal(rules[0].color, latte.severity.error);
+  assert.equal(rules[1].severity, 'warning');
+  assert.equal(rules[1].color, latte.severity.warning);
+  assert.equal(rules[0].onlyMatch, true);
+  assert.equal(activeRules(store)[0].color, '#fff38ba8', 'no theme keeps the stored fallback');
+});
+
+test('a stored rule that still holds the old defaults adopts the severity token', () => {
+  const rule = storeWithRule(LEGACY_WARN_RULE);
+  assert.equal(rule.severity, 'warning');
+  assert.equal(rule.onlyMatch, true);
+  assert.equal(activeRules({ sets: [{ id: 's', name: 'Default', rules: [rule] }], activeSetId: 's' }, themes.latte)[0].color, themes.latte.severity.warning);
+});
+
+test('a rule the user recoloured keeps its own colour', () => {
+  const rule = storeWithRule({ ...LEGACY_WARN_RULE, color: '#ff00ff00' });
+  assert.equal(rule.severity, undefined);
+  assert.equal(rule.onlyMatch, false);
+  assert.equal(rule.color, '#ff00ff00');
 });

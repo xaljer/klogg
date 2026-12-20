@@ -1,0 +1,41 @@
+/* ------------------------------------------------------- archive picker */
+.archive-picker {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  overflow: auto;
+  padding: 18px 22px;
+}
+
+.archive-picker h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.archive-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 760px;
+}
+
+.archive-entry {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  text-align: left;
+}
+
+.archive-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.archive-size {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}

@@ -224,6 +224,35 @@ test('opens a file, searches, and highlights double-clicked words', async ({ pag
   expect(selected).toBe('INFO');
 });
 
+test('filtered empty guidance offers a view switch only from the single-source views', async ({
+  page,
+}) => {
+  await installDefaults(page);
+  await openFile(page, alphaPath);
+
+  // With marks + matches visible, switching to matches alone would change
+  // nothing and hiding marks would be pointless when there are none anyway.
+  const empty = page.locator('.pane-slot.active .filtered-empty');
+  await expect(empty).toContainText('运行搜索后');
+  await expect(empty).not.toContainText('仅匹配');
+  await expect(empty.locator('button')).toHaveCount(0);
+
+  await page.locator('.pane-slot.active .visibility').click();
+  await page.locator('.pane-slot.active .ui-menu-select-option[data-value="marks"]').click();
+  await expect(empty).toContainText('没有标记。');
+  await expect(empty).toContainText('仅匹配');
+  await expect(empty.locator('button')).toHaveText('显示匹配');
+
+  await page.locator('.pane-slot.active .visibility').click();
+  await page.locator('.pane-slot.active .ui-menu-select-option[data-value="matches"]').click();
+  const search = page.locator('.pane-slot.active .search-input');
+  await search.fill('NO_MATCH_7f3a');
+  await search.press('Enter');
+  await expect(empty).toContainText('没有匹配。');
+  await expect(empty).toContainText('先看看标记过的行');
+  await expect(empty.locator('button')).toHaveText('显示标记');
+});
+
 test('a dragged within-row selection highlights its matches in the results', async ({ page }) => {
   await installDefaults(page);
   await openFile(page, alphaPath);
@@ -298,6 +327,115 @@ test('opens a second file from the file browser', async ({ page }) => {
   await expect(page.locator('.file-tab.active')).toContainText('alpha.log');
 });
 
+test('the desktop plus dialog delegates its Directory tab to the local file dialog', async ({
+  page,
+}) => {
+  await page.addInitScript((filePath) => {
+    const host = window as Window & { kloggDesktop?: unknown; __openDialogCalls?: unknown[] };
+    host.__openDialogCalls = [];
+    host.kloggDesktop = {
+      platform: 'win32',
+      openFiles: async (options?: unknown) => {
+        host.__openDialogCalls!.push(options);
+        return [filePath];
+      },
+      revealItem: async () => {},
+    };
+  }, betaPath);
+  await installDefaults(page);
+  await openFile(page, alphaPath);
+
+  await page.locator('.file-tab-new').click();
+  await expect(page.locator('.file-dialog')).toBeVisible();
+  await page.locator('.file-source-tabs button').filter({ hasText: '目录' }).click();
+
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (window as Window & { __openDialogCalls?: unknown[] }).__openDialogCalls?.length ?? 0,
+      ),
+    )
+    .toBe(1);
+  await expect(page.locator('.file-dialog')).toHaveCount(0);
+  await expect(page.locator('.file-tab-title')).toHaveCount(2);
+  await expect(page.locator('.file-tab.active')).toContainText('beta.log');
+});
+
+test('the tab menu and the theme picker are keyboard navigable', async ({ page }) => {
+  await installDefaults(page);
+  await openFile(page, alphaPath);
+
+  // The tab menu moves the focus with the arrow keys and gives it back on close.
+  const tab = page.locator('.file-tab').first();
+  await tab.click({ button: 'right' });
+  const menu = page.locator('.context-menu');
+  await expect(menu).toBeVisible();
+  await page.keyboard.press('ArrowDown');
+  await expect(page.locator('.context-menu .context-item:focus')).toHaveAttribute(
+    'data-label',
+    '钉住标签页',
+  );
+  await page.keyboard.press('End');
+  await expect(page.locator('.context-menu .context-item:focus')).toHaveAttribute(
+    'data-label',
+    '关闭全部标签页',
+  );
+  await page.keyboard.press('Home');
+  await page.keyboard.press('Enter');
+  await expect(menu).toHaveCount(0);
+  await expect(page.locator('.file-tab.pinned')).toHaveCount(1);
+  await expect(tab).toBeFocused();
+
+  // The theme picker opens on the button, lists every theme and applies the
+  // focused one on Enter.
+  const themeBefore = await page.evaluate(() => document.documentElement.dataset.theme);
+  await page.locator('.theme-toggle').click();
+  await expect(menu).toBeVisible();
+  await expect(menu.locator('.context-item')).toHaveCount(6);
+  await expect(menu.locator('.context-item.checked')).toHaveCount(1);
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  await expect(menu).toHaveCount(0);
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.dataset.theme))
+    .not.toBe(themeBefore);
+  await expect(page.locator('.theme-toggle')).toBeFocused();
+});
+
+test('the Electron shell hides connection status and uses one theme icon', async ({ page }) => {
+  await page.addInitScript(() => {
+    (window as Window & { kloggDesktop?: unknown }).kloggDesktop = {
+      platform: 'win32',
+      openFiles: async () => [],
+      revealItem: async () => {},
+    };
+  });
+  await installDefaults(page);
+  await openFile(page, alphaPath);
+
+  await expect(page.locator('.tabbar .connection')).toHaveCount(0);
+  const theme = page.locator('.theme-toggle');
+  await expect(theme.locator('svg')).toHaveCount(1);
+  await expect(theme).toHaveText('');
+  await expect(theme).toHaveAttribute('aria-label', /Theme|主题/);
+  await expect(theme).toHaveAttribute('title', /Theme|主题/);
+  const themeBox = await theme.boundingBox();
+  const settingsBox = await page.locator('.settings-button').boundingBox();
+  expect(themeBox!.width).toBe(settingsBox!.width);
+  expect(themeBox!.height).toBe(settingsBox!.height);
+  expect(themeBox!.y).toBe(settingsBox!.y);
+
+  await page.locator('.settings-button:not(.theme-toggle)').click();
+  await page.locator('.settings-tabs button').filter({ hasText: /About|关于/ }).click();
+  await expect(page.locator('.about-grid')).not.toContainText(
+    /Connection|连接状态|Capabilities|能力/,
+  );
+  await expect(page.locator('.settings-content .settings-hint')).toHaveCount(0);
+});
+
 test('persists highlight colors and auto-run settings', async ({ page }) => {
   await installDefaults(page);
   await openFile(page, alphaPath);
@@ -314,7 +452,14 @@ test('persists highlight colors and auto-run settings', async ({ page }) => {
   await expect(
     page.locator('.settings-row').filter({ hasText: '选中高亮文字' }),
   ).toHaveCount(1);
+  // The pair follows the theme until the custom colours are switched on.
   const colors = page.locator('.settings-row input[type=color]');
+  await expect(colors.nth(0)).toBeDisabled();
+  await page
+    .locator('.settings-row')
+    .filter({ hasText: '自定义选中高亮颜色' })
+    .locator('input[type=checkbox]')
+    .check();
   await colors.nth(0).evaluate((input) => {
     input.value = '#ff3366';
     input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -1027,6 +1172,33 @@ test('chips can be edited in place', async ({ page }) => {
   await chipInput.press('Enter');
   await expect(page.locator('.filtered-row')).toHaveCount(8);
 
+  // Existing chips sit before the new-entry controls: the clear-all button
+  // takes the leading spot, and NOT belongs to the input that follows the rule.
+  const chipEntry = page.locator('.pane-slot.active .chip-entry');
+  const chipClear = chipEntry.locator('.chip-clear');
+  const chipList = chipEntry.locator('.chip-list');
+  const newEntry = chipEntry.locator('.chip-new');
+  const notButton = newEntry.locator('.chip-not');
+  await expect(chipClear).toBeVisible();
+  await expect(notButton).toBeVisible();
+  const clearBox = await chipClear.boundingBox();
+  const chipListBox = await chipList.boundingBox();
+  const newEntryBox = await newEntry.boundingBox();
+  const notBox = await notButton.boundingBox();
+  const chipInputBox = await chipInput.boundingBox();
+  expect(clearBox!.x).toBeLessThan(chipListBox!.x);
+  expect(chipListBox!.x + chipListBox!.width).toBeLessThanOrEqual(newEntryBox!.x);
+  expect(notBox!.x).toBeLessThan(chipInputBox!.x);
+  expect(await newEntry.evaluate((element) => getComputedStyle(element).borderLeftWidth)).toBe(
+    '1px',
+  );
+  const clearColor = await chipClear.evaluate((element) => getComputedStyle(element).color);
+  await chipClear.hover();
+  await expect
+    .poll(() => chipClear.evaluate((element) => getComputedStyle(element).color))
+    .not.toBe(clearColor);
+  await page.mouse.move(600, 400);
+
   // A click on the chip text swaps it for an input seeded with the term.
   await page.locator('.pane-slot.active .search-chip-label').first().click();
   const editor = page.locator('.pane-slot.active .search-chip-edit');
@@ -1044,8 +1216,14 @@ test('chips can be edited in place', async ({ page }) => {
   await expect(page.locator('.pane-slot.active .search-chip-label')).toHaveText('WARN');
   await expect(page.locator('.filtered-row')).toHaveCount(2);
 
-  // An AND group keeps its type and is re-split on "&".
-  await page.locator('.pane-slot.active .search-chip-remove').first().click();
+  // The remove button only appears on hover, keeping the row compact at rest.
+  await page.mouse.move(600, 400);
+  const firstChip = page.locator('.pane-slot.active .search-chip').first();
+  const firstChipRemove = firstChip.locator('.search-chip-remove');
+  await expect(firstChipRemove).toBeHidden();
+  await firstChip.hover();
+  await expect(firstChipRemove).toBeVisible();
+  await firstChipRemove.click();
   await expect(page.locator('.pane-slot.active .search-chip')).toHaveCount(0);
   await chipInput.fill('alpha & worker=4');
   await chipInput.press('Enter');
@@ -1513,7 +1691,8 @@ test('a visibility change after a search view mark re-anchors on the shared curs
 
   // The visibility change replaces the result set, so its reload must not
   // inherit the mark's keep intent: the search view opens at the shared cursor.
-  await page.locator('.pane-slot.active select.visibility').selectOption('matches');
+  await page.locator('.pane-slot.active .visibility').click();
+  await page.locator('.pane-slot.active .ui-menu-select-option[data-value="matches"]').click();
   await expect
     .poll(async () =>
       page.locator('.pane-slot.active .filtered-row.current').getAttribute('data-line'),
@@ -2626,7 +2805,8 @@ test('open in new window carries the view state without running the search', asy
   await clickLogRow(page, 3);
   await page.keyboard.press('w');
   await expect.poll(async () => (await paneState(page)).wrap).toBe(true);
-  await page.locator('.pane-slot.active select.visibility').selectOption('marks');
+  await page.locator('.pane-slot.active .visibility').click();
+  await page.locator('.pane-slot.active .ui-menu-select-option[data-value="marks"]').click();
   await expect.poll(async () => (await paneState(page)).visibility).toBe('marks');
 
   // The pattern is only typed and the case toggle flipped: the source window
@@ -2696,7 +2876,7 @@ test('open in new window carries the view state without running the search', asy
   expect(opened.wrap).toBe(true);
   expect(opened.visibility).toBe('marks');
   expect(opened.mainPercent).toBe(Number(handoff.get('split')));
-  await expect(popup.locator('.pane-slot.active select.visibility')).toHaveValue('marks');
+  await expect(popup.locator('.pane-slot.active .visibility')).toHaveAttribute('data-value', 'marks');
   await expect(popup.locator('.pane-slot.active .viewport')).not.toHaveClass(/no-wrap/);
 
   // Prefilled pattern and flag, no result set, no search id.
@@ -2747,15 +2927,16 @@ test('context controls add and reshape rows without running a new search', async
   await search.fill('WARN');
   await search.press('Enter');
   await expect(page.locator('.filtered-row')).toHaveCount(2);
-  await expect(page.locator('.filtered-row .flag.match')).toHaveCount(2);
+  // Every row of the view is a match, so it does not repeat the match flag.
+  await expect(page.locator('.filtered-row .flag.match')).toHaveCount(0);
   const runsBeforeContext = searchRuns;
 
   const trigger = page.locator('.pane-slot.active .search-context-trigger');
   const popover = page.locator('.pane-slot.active .search-context-popover');
   const mode = (value: string) =>
     popover.locator(`.search-context-option[data-mode="${value}"]`);
-  const modeWheel = popover.locator('.search-context-mode-column .search-context-wheel');
-  const countWheel = popover.locator('.search-context-count-column .search-context-wheel');
+  const modeWheel = popover.locator('.search-context-mode-column .search-context-list');
+  const countWheel = popover.locator('.search-context-count-column .search-context-list');
   await expect(trigger).toHaveText('上下文');
   const initialTriggerBox = await trigger.boundingBox();
   await trigger.click();
@@ -2787,13 +2968,12 @@ test('context controls add and reshape rows without running a new search', async
     ),
   ).toEqual([0, 1, 2, 5, 6, 7]);
   // Context lines are not matches and never change the collected match set.
-  await expect(page.locator('.filtered-row .flag.match')).toHaveCount(2);
 
-  await countWheel.hover();
-  await page.mouse.wheel(0, 100);
+  await countWheel.focus();
+  await page.keyboard.press('ArrowDown');
   await expect(page.locator('.filtered-row')).toHaveCount(9);
   await expect(trigger).toHaveText('前后2');
-  await page.mouse.wheel(0, -100);
+  await page.keyboard.press('ArrowUp');
   await expect(page.locator('.filtered-row')).toHaveCount(6);
   await expect(trigger).toHaveText('前后1');
 
@@ -2855,9 +3035,9 @@ test('context trigger uses compact English A/B/C labels', async ({ page }) => {
   await expect(trigger).toHaveText('A1');
   await popover.locator('.search-context-option[data-mode="after"]').click();
   await expect(trigger).toHaveText('B1');
-  const countWheel = popover.locator('.search-context-count-column .search-context-wheel');
-  await countWheel.hover();
-  await page.mouse.wheel(0, 100);
+  const countWheel = popover.locator('.search-context-count-column .search-context-list');
+  await countWheel.focus();
+  await page.keyboard.press('ArrowDown');
   await expect(trigger).toHaveText('B2');
   await popover.locator('.search-context-option[data-mode="around"]').click();
   await expect(trigger).toHaveText('C2');
@@ -2878,7 +3058,10 @@ test('Ctrl-click selects separate main-view rows and copies only those rows', as
   await clickLogRow(page, 4);
   await page.keyboard.up('Control');
 
-  await expect(page.locator('.selected-line-overlay-row')).toHaveCount(3);
+  // The current row is painted by the current-line overlay; the other selected
+  // rows get the selection band.
+  await expect(page.locator('.selected-line-overlay-row')).toHaveCount(2);
+  await expect(page.locator('.current-line-overlay')).toBeVisible();
   await page.keyboard.press('Control+c');
   await expect
     .poll(() => page.evaluate(() => navigator.clipboard.readText().then((text) => text.replace(/\r\n/g, '\n'))))
@@ -2911,4 +3094,156 @@ test('Ctrl-click selects separate filtered rows and copies them without gaps', a
   await expect
     .poll(() => page.evaluate(() => navigator.clipboard.readText().then((text) => text.replace(/\r\n/g, '\n'))))
     .toBe([lines[0], lines[4]].join('\n'));
+});
+
+test('Ctrl+C copies a word selected natively in the main view', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await installDefaults(page);
+  await openFile(page, alphaPath);
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (window as Window & { __kloggViewport?: { term?: import('xterm').Terminal } })
+            .__kloggViewport?.term?.buffer.active.getLine(0)?.translateToString(true) ?? '',
+      ),
+    )
+    .toContain('INFO');
+  const cells = await logWordCells(page, 0, 'alpha');
+
+  await page.mouse.dblclick(cells.startX, cells.y);
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (window as Window & { __kloggViewport?: { term?: { getSelection(): string } } })
+            .__kloggViewport?.term?.getSelection() ?? '',
+      ),
+    )
+    .toBe('alpha');
+
+  await page.evaluate(() => navigator.clipboard.writeText('klogg-e2e-sentinel'));
+  await page.keyboard.press('Control+c');
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('alpha');
+});
+
+test('Ctrl+C after clicking a main-view row copies the whole row', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await installDefaults(page);
+  await openFile(page, alphaPath);
+  const lines = fs.readFileSync(alphaPath, 'utf8').trimEnd().split(/\r?\n/);
+
+  await clickLogRow(page, 2);
+  await page.evaluate(() => navigator.clipboard.writeText('klogg-e2e-sentinel'));
+  await page.keyboard.press('Control+c');
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(lines[2]);
+});
+
+test('Ctrl+C copies a dragged xterm selection without the frame padding', async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await installDefaults(page);
+  await openFile(page, alphaPath);
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (window as Window & { __kloggViewport?: { term?: import('xterm').Terminal } })
+            .__kloggViewport?.term?.buffer.active.getLine(0)?.translateToString(true) ?? '',
+      ),
+    )
+    .toContain('INFO');
+  const line = fs.readFileSync(alphaPath, 'utf8').trimEnd().split(/\r?\n/)[0];
+  const expected = line.slice(line.indexOf('INFO'));
+  const cells = await logWordCells(page, 0, 'INFO');
+  const screen = await page.locator('.pane-slot.active .xterm-screen').boundingBox();
+  expect(screen).not.toBeNull();
+
+  await page.mouse.move(cells.startX, cells.y);
+  await page.mouse.down();
+  await page.mouse.move(screen!.x + screen!.width - 1, cells.y, { steps: 8 });
+  await page.mouse.up();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (window as Window & { __kloggViewport?: { term?: { getSelection(): string } } })
+            .__kloggViewport?.term?.getSelection() ?? '',
+      ),
+    )
+    .toContain(expected);
+
+  await page.evaluate(() => navigator.clipboard.writeText('klogg-e2e-sentinel'));
+  await page.keyboard.press('Control+c');
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(expected);
+});
+
+test('the current row uses the same colours in the main and the filtered view', async ({
+  page,
+}) => {
+  await installDefaults(page);
+  await openFile(page, alphaPath);
+  await clickLogRow(page, 2);
+
+  // A clicked row is painted by the overlay, not by xterm's solid selection.
+  expect(
+    await page.evaluate(
+      () =>
+        (window as Window & { __kloggViewport?: { term?: { hasSelection(): boolean } } })
+          .__kloggViewport?.term?.hasSelection() ?? true,
+    ),
+  ).toBe(false);
+
+  const search = page.locator('.pane-slot.active .search-input');
+  await search.fill('INFO');
+  await search.press('Enter');
+  const current = page.locator('.pane-slot.active .filtered-row.current');
+  await expect(current).toHaveAttribute('data-line', '2');
+
+  const styles = await page.evaluate(() => {
+    const overlay = document.querySelector('.pane-slot.active .current-line-overlay') as HTMLElement;
+    const row = document.querySelector('.pane-slot.active .filtered-row.current') as HTMLElement;
+    const viewport = document.querySelector('.pane-slot.active .viewport') as HTMLElement;
+    const gutter = document.querySelector('.pane-slot.active .gutter-row.current') as HTMLElement;
+    const overlayStyle = getComputedStyle(overlay);
+    const rowStyle = getComputedStyle(row);
+    return {
+      overlay: {
+        background: overlayStyle.backgroundColor,
+        shadow: overlayStyle.boxShadow,
+        top: overlay.getBoundingClientRect().top,
+        left: overlay.getBoundingClientRect().left,
+        width: overlay.getBoundingClientRect().width,
+      },
+      row: {
+        background: rowStyle.backgroundColor,
+        shadow: rowStyle.boxShadow,
+        numColor: getComputedStyle(row.querySelector('.filtered-num') as HTMLElement).color,
+      },
+      viewport: {
+        left: viewport.getBoundingClientRect().left,
+        width: viewport.getBoundingClientRect().width,
+      },
+      gutter: {
+        top: gutter.getBoundingClientRect().top,
+        numColor: getComputedStyle(gutter.querySelector('.gutter-num') as HTMLElement).color,
+      },
+    };
+  });
+
+  expect(styles.overlay.background).toBe(styles.row.background);
+  expect(styles.overlay.shadow).toBe(styles.row.shadow);
+  expect(styles.overlay.left).toBe(styles.viewport.left);
+  expect(styles.overlay.width).toBe(styles.viewport.width);
+  expect(styles.overlay.top).toBe(styles.gutter.top);
+  expect(styles.gutter.numColor).toBe(styles.row.numColor);
+
+  // The row is also selected after the click and the pointer stays on it.
+  await current.click();
+  await expect(page.locator('.pane-slot.active .filtered-row.selected')).toHaveCount(1);
+  expect(await current.evaluate((element) => getComputedStyle(element).backgroundColor)).toBe(
+    styles.overlay.background,
+  );
 });

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy, onMount, tick } from 'svelte';
 
   import { ApiClient } from './lib/api';
   import { EventStream, type StreamStatus } from './lib/sse';
@@ -14,6 +14,7 @@
     saveQuickDefs,
     type HighlighterStore,
   } from './lib/highlighters';
+  import { resolveWordHighlightColors } from './lib/word-colors';
   import { applyLocale, t } from './lib/i18n';
   import { clearNotices, describeError, noticeSnapshot, notify, setNoticeDebug } from './lib/notice';
   import { isFavorite, loadFavorites, removeFavorite, toggleFavorite } from './lib/favorites';
@@ -27,8 +28,9 @@
     nextTheme,
     onSystemThemeChange,
     resolveTheme,
-    themes,
+    themeList,
     type ThemeDefinition,
+    type ThemeId,
   } from './lib/theme';
   import { resolveSearchMatchColors } from './lib/search-colors';
   import {
@@ -55,6 +57,8 @@
   import NoticeHost from './components/NoticeHost.svelte';
   import OpenLocationDialog from './components/OpenLocationDialog.svelte';
   import SettingsDialog from './components/SettingsDialog.svelte';
+  import Icon from './ui/Icon.svelte';
+  import IconButton from './ui/IconButton.svelte';
   import TabBar from './components/TabBar.svelte';
 
   interface MenuItem {
@@ -65,6 +69,7 @@
     separator?: boolean;
     checked?: boolean;
     swatch?: string;
+    swatches?: string[];
     children?: MenuItem[];
   }
 
@@ -126,9 +131,6 @@
   setNoticeDebug(settings.showInternalNotices);
   let currentTheme: ThemeDefinition = resolveTheme(settings.theme);
   applyTheme(currentTheme);
-  // The tab bar toggle advertises and switches to this theme, so its tooltip and
-  // icon always describe the destination rather than the current polarity.
-  $: nextThemeDef = themes[nextTheme(currentTheme.id)];
 
   function applySearchMatchColors(colors: { cssFore: string; cssBack: string }): void {
     if (typeof document === 'undefined') {
@@ -155,7 +157,8 @@
     document.documentElement.style.setProperty('--word-highlight-fg', foreground);
   }
 
-  $: applyWordHighlight(settings.wordHighlightBackground, settings.wordHighlightForeground);
+  $: wordHighlightColors = resolveWordHighlightColors(currentTheme, settings);
+  $: applyWordHighlight(wordHighlightColors.cssBack, wordHighlightColors.cssFore);
   $: paneTheme = {
     ...currentTheme,
     palette: {
@@ -165,9 +168,9 @@
     },
     xterm: {
       ...currentTheme.xterm,
-      selectionBackground: settings.wordHighlightBackground,
-      selectionForeground: settings.wordHighlightForeground,
-      selectionInactiveBackground: settings.wordHighlightBackground,
+      selectionBackground: wordHighlightColors.cssBack,
+      selectionForeground: wordHighlightColors.cssFore,
+      selectionInactiveBackground: wordHighlightColors.cssBack,
     },
   };
   let highlightStore: HighlighterStore = loadHighlighterStore();
@@ -184,6 +187,7 @@
         y: number;
         items: MenuItem[];
         tabId: string;
+        kind?: 'tab' | 'theme';
       }
     | null = null;
 
@@ -432,6 +436,12 @@
     rest.splice(pinnedCount, 0, tab);
     tabs = rest;
     persistSession();
+    // The tab moves between the pinned and the scrolling list, so its element
+    // is recreated; keep the keyboard focus on it.
+    void tick().then(() => {
+      const selector = `.file-tab[data-tab-id="${CSS.escape(tabId)}"]`;
+      document.querySelector<HTMLElement>(selector)?.focus();
+    });
   }
 
   // Drag and drop reorder of the tab bar; the dragged tab keeps its pinned
@@ -515,7 +525,7 @@
       // Read the store directly: `highlightRules` is a reactive statement, so it
       // still holds the previous value right after saveSettingsFromDialog()
       // assigned highlightStore, and the freshly picked colours would be lost.
-      await api.setHighlighters(activeRules(highlightStore));
+      await api.setHighlighters(activeRules(highlightStore, currentTheme));
       await api.setQuickHighlighters(quickDefs);
       for (const tab of tabs) {
         tab.pane?.refreshHighlights?.();
@@ -530,12 +540,17 @@
     settingsOpen = true;
   }
 
-  function toggleTheme(): void {
-    const next = nextTheme(currentTheme.id);
-    settings = { ...settings, theme: next };
-    currentTheme = resolveTheme(next);
+  function setTheme(id: ThemeId): void {
+    settings = { ...settings, theme: id };
+    currentTheme = resolveTheme(id);
     applyTheme(currentTheme);
     saveSettings(settings);
+    // Severity coloured rules follow the new theme.
+    void applyHighlighters();
+  }
+
+  function toggleTheme(): void {
+    setTheme(nextTheme(currentTheme.id));
   }
 
   function changeFontSize(size: number): void {
@@ -720,6 +735,18 @@
     const items: MenuItem[] = [
       { id: 'tab-pin', label: tab.pinned ? $t('app.tab.unpin') : $t('app.tab.pin') },
       { id: 'tab-sep-pin', label: '', separator: true },
+      { id: 'tab-open-window', label: $t('app.tab.openWindow') },
+      { id: 'tab-sep-1', label: '', separator: true },
+      { id: 'tab-copy-path', label: $t('app.tab.copyPath') },
+      { id: 'tab-open-folder', label: $t('app.tab.openFolder'), disabled: isUrl },
+      { id: 'tab-sep-2', label: '', separator: true },
+      { id: 'tab-rename', label: $t('app.tab.rename') },
+      {
+        id: 'tab-reset-name',
+        label: $t('app.tab.resetName'),
+        disabled: !tabNames[tab.path],
+      },
+      { id: 'tab-sep-3', label: '', separator: true },
       {
         id: 'tab-close',
         label: $t('app.tab.close'),
@@ -737,18 +764,6 @@
         disabled: !closableRight,
       },
       { id: 'tab-close-all', label: $t('app.tab.closeAll'), disabled: tabs.length === 0 },
-      { id: 'tab-sep-1', label: '', separator: true },
-      { id: 'tab-open-window', label: $t('app.tab.openWindow') },
-      { id: 'tab-sep-2', label: '', separator: true },
-      { id: 'tab-copy-path', label: $t('app.tab.copyPath') },
-      { id: 'tab-open-folder', label: $t('app.tab.openFolder'), disabled: isUrl },
-      { id: 'tab-sep-3', label: '', separator: true },
-      { id: 'tab-rename', label: $t('app.tab.rename') },
-      {
-        id: 'tab-reset-name',
-        label: $t('app.tab.resetName'),
-        disabled: !tabNames[tab.path],
-      },
     ];
     const width = 240;
     const height = items.length * 28 + 12;
@@ -757,6 +772,30 @@
       y: Math.max(8, Math.min(y, window.innerHeight - height - 8)),
       items,
       tabId,
+      kind: 'tab',
+    };
+  }
+
+  /** The tab bar theme button opens a picker instead of cycling. */
+  function openThemeMenu(detail: { x: number; y: number }): void {
+    const items: MenuItem[] = [
+      { id: 'theme-system', label: $t('settings.themeSystem'), checked: settings.theme === 'system' },
+      { id: 'theme-separator', label: '', separator: true },
+      ...themeList.map((theme) => ({
+        id: `theme-${theme.id}`,
+        label: $t(theme.labelKey),
+        checked: settings.theme === theme.id,
+        swatches: [theme.css['--bg'], theme.css['--surface'], theme.css['--accent-bg']],
+      })),
+    ];
+    // Keep the picker inside the window: it opens under a button near the edge.
+    const width = 250;
+    contextMenu = {
+      x: Math.max(8, Math.min(detail.x, window.innerWidth - width - 8)),
+      y: detail.y,
+      items,
+      tabId: '',
+      kind: 'theme',
     };
   }
 
@@ -764,6 +803,10 @@
     const menu = contextMenu;
     contextMenu = null;
     if (!menu) {
+      return;
+    }
+    if (menu.kind === 'theme') {
+      setTheme(id.slice('theme-'.length) as ThemeId);
       return;
     }
     const tab = tabs.find((item) => item.id === menu.tabId);
@@ -920,15 +963,21 @@
       return;
     }
 
-    if (
+    const copyShortcut =
       (event.ctrlKey || event.metaKey) &&
       !event.altKey &&
       !event.shiftKey &&
-      event.key.toLowerCase() === 'c' &&
-      activePane?.hasRowSelection?.()
-    ) {
+      event.key.toLowerCase() === 'c';
+    if (copyShortcut && activePane?.hasRowSelection?.()) {
       event.preventDefault();
       activePane?.copyRowSelection?.();
+      return;
+    }
+    // xterm cancels Ctrl+C as a terminal key, so its word/column selection
+    // needs the app copy path before the terminal's own key handler runs.
+    if (copyShortcut && inLogView && activePane?.hasNativeSelection?.()) {
+      event.preventDefault();
+      activePane?.copyNativeSelection?.();
       return;
     }
 
@@ -1016,6 +1065,11 @@
     if (matches('settings')) {
       event.preventDefault();
       openSettings();
+      return;
+    }
+    if (matches('cycleTheme')) {
+      event.preventDefault();
+      toggleTheme();
       return;
     }
     if (matches('mark')) {
@@ -1120,6 +1174,7 @@
       }
       currentTheme = resolveTheme('system');
       applyTheme(currentTheme);
+      void applyHighlighters();
     });
   });
 
@@ -1281,13 +1336,15 @@
       }))}
       {activeId}
       {connection}
-      nextDark={nextThemeDef.dark}
-      themeHint={$t('tab.themeSwitch', { name: $t(nextThemeDef.labelKey) })}
+      showConnection={!desktop}
+      themeDark={currentTheme.dark}
+      themeName={$t(currentTheme.labelKey)}
+      themeMenuOpen={contextMenu?.kind === 'theme'}
       on:select={(event) => selectTab(event.detail)}
       on:close={(event) => void closeTab(event.detail)}
       on:newTab={() => showBrowser()}
       on:settings={() => openSettings()}
-      on:toggleTheme={() => toggleTheme()}
+      on:themeMenu={(event) => openThemeMenu(event.detail)}
       on:contextMenu={(event) => openTabMenu(event.detail.tabId, event.detail.x, event.detail.y)}
       on:reorder={(event) => reorderTabs(event.detail)}
     />
@@ -1380,7 +1437,9 @@
           <button class="primary" on:click={() => requestOpenFile()}>{$t(desktop ? 'app.welcome.openFileLocal' : 'app.welcome.browse')}</button>
           <button class="ghost" on:click={() => void openClipboard()}>{$t('app.welcome.clipboard')}</button>
           <button class="ghost" on:click={() => openSettings()}>{$t('app.welcome.settings')}</button>
-          <ConnectionBadge {connection} />
+          {#if !desktop}
+            <ConnectionBadge {connection} />
+          {/if}
         </div>
         {#if favorites.length}
           <div class="empty-recent">
@@ -1388,17 +1447,19 @@
             {#each favorites as favorite (favorite)}
               <div class="favorite-row">
                 <button class="recent-item favorite-item" on:click={() => void openUserPath(favorite)} title={favorite}>
-                  <span class="favorite-star">★</span>
+                  <span class="favorite-star"><Icon name="star-filled" size={13} /></span>
                   <span class="favorite-labels">
                     <span class="favorite-name">{basename(favorite)}</span>
                     <span class="favorite-path">{favorite}</span>
                   </span>
                 </button>
-                <button
+                <IconButton
                   class="favorite-remove"
-                  title={$t('favorites.remove')}
+                  icon="x"
+                  size="sm"
+                  label={$t('favorites.remove')}
                   on:click={() => removeFavoritePath(favorite)}
-                >×</button>
+                />
               </div>
             {/each}
           </div>
@@ -1432,17 +1493,19 @@
             {#each favorites as favorite (favorite)}
               <div class="favorite-row">
                 <button class="recent-item favorite-item" on:click={() => void openUserPath(favorite)} title={favorite}>
-                  <span class="favorite-star">★</span>
+                  <span class="favorite-star"><Icon name="star-filled" size={13} /></span>
                   <span class="favorite-labels">
                     <span class="favorite-name">{basename(favorite)}</span>
                     <span class="favorite-path">{favorite}</span>
                   </span>
                 </button>
-                <button
+                <IconButton
                   class="favorite-remove"
-                  title={$t('favorites.remove')}
+                  icon="x"
+                  size="sm"
+                  label={$t('favorites.remove')}
                   on:click={() => removeFavoritePath(favorite)}
-                >×</button>
+                />
               </div>
             {/each}
           {:else}
@@ -1509,6 +1572,7 @@
     initialPanel={settingsInitialPanel}
     {clientInfo}
     {connection}
+    showConnection={!desktop}
     {availableEncodings}
     on:close={() => (settingsOpen = false)}
     on:save={(event) => void saveSettingsFromDialog(event.detail)}
@@ -1534,6 +1598,7 @@
     {recentFiles}
     {recorderCommands}
     recorderTargetCommand={pendingRecorderCommand ?? ''}
+    desktop={!!desktop}
     startPath={browserStartPath}
     on:close={() => {
       browserOpen = false;
@@ -1549,6 +1614,11 @@
       browserOpen = false;
       pendingRecorderCommand = null;
       openPath(event.detail.path, null, event.detail.command);
+    }}
+    on:openLocal={() => {
+      browserOpen = false;
+      pendingRecorderCommand = null;
+      void chooseNativeFiles();
     }}
     on:manageRecorder={() => {
       browserOpen = false;

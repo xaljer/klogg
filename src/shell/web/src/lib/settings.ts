@@ -49,6 +49,7 @@ export interface WebSettings {
   showFilteredLineNumbers: boolean;
   wordHighlightBackground: string;
   wordHighlightForeground: string;
+  customWordHighlightColors: boolean;
   customSearchMatchColors: boolean;
   searchMatchBackground: string;
   searchMatchForeground: string;
@@ -81,6 +82,7 @@ export const SHORTCUT_ACTIONS: { id: string; labelKey: string }[] = [
   { id: 'selectionDown', labelKey: 'shortcut.selectionDown' },
   { id: 'closeTab', labelKey: 'shortcut.closeTab' },
   { id: 'settings', labelKey: 'shortcut.settings' },
+  { id: 'cycleTheme', labelKey: 'shortcut.cycleTheme' },
   { id: 'mark', labelKey: 'shortcut.mark' },
   { id: 'nextMark', labelKey: 'shortcut.nextMark' },
   { id: 'prevMark', labelKey: 'shortcut.prevMark' },
@@ -122,6 +124,7 @@ export const DEFAULT_SHORTCUTS: ShortcutMap = {
   selectionDown: ['J', ''],
   closeTab: ['Ctrl+W', 'Ctrl+F4'],
   settings: ['Ctrl+,', ''],
+  cycleTheme: ['Ctrl+Alt+T', ''],
   mark: ['M', ''],
   nextMark: [']', ''],
   prevMark: ['[', ''],
@@ -235,7 +238,7 @@ export function defaultSettings(): WebSettings {
     autoWrap: false,
     autoFollow: false,
     language: 'auto',
-    theme: 'mocha',
+    theme: 'nord-light',
     ansiProcessing: DEFAULT_ANSI_PROCESSING,
     fontFamily: '"Cascadia Mono", Consolas, monospace',
     fontSize: 13,
@@ -244,6 +247,7 @@ export function defaultSettings(): WebSettings {
     showFilteredLineNumbers: true,
     wordHighlightBackground: '#89b4fa',
     wordHighlightForeground: '#1e1e2e',
+    customWordHighlightColors: false,
     customSearchMatchColors: false,
     searchMatchBackground: '#f9e2af',
     searchMatchForeground: '#1e1e2e',
@@ -283,6 +287,21 @@ export function loadSettings(): WebSettings {
     const storedVersion = typeof parsed.settingsVersion === 'number' ? parsed.settingsVersion : 1;
     const adopt = (value: unknown, legacyDefault: number, nextDefault: number): unknown =>
       storedVersion < VALUE_DEFAULTS_VERSION && value === legacyDefault ? nextDefault : value;
+    const storedWordBackground = normalizeColor(
+      parsed.wordHighlightBackground,
+      fallback.wordHighlightBackground,
+    );
+    const storedWordForeground = normalizeColor(
+      parsed.wordHighlightForeground,
+      fallback.wordHighlightForeground,
+    );
+    // Profiles written before the selection highlight followed the theme hold
+    // the old defaults; a different colour means the user picked one.
+    const customWordHighlightColors =
+      typeof parsed.customWordHighlightColors === 'boolean'
+        ? parsed.customWordHighlightColors
+        : storedWordBackground !== fallback.wordHighlightBackground ||
+          storedWordForeground !== fallback.wordHighlightForeground;
     return {
       settingsVersion: SETTINGS_VERSION,
       restoreSession:
@@ -311,14 +330,9 @@ export function loadSettings(): WebSettings {
         typeof parsed.showFilteredLineNumbers === 'boolean'
           ? parsed.showFilteredLineNumbers
           : fallback.showFilteredLineNumbers,
-      wordHighlightBackground: normalizeColor(
-        parsed.wordHighlightBackground,
-        fallback.wordHighlightBackground,
-      ),
-      wordHighlightForeground: normalizeColor(
-        parsed.wordHighlightForeground,
-        fallback.wordHighlightForeground,
-      ),
+      wordHighlightBackground: storedWordBackground,
+      wordHighlightForeground: storedWordForeground,
+      customWordHighlightColors,
       customSearchMatchColors:
         typeof parsed.customSearchMatchColors === 'boolean'
           ? parsed.customSearchMatchColors

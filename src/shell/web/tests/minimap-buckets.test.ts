@@ -6,9 +6,9 @@ import type { Palette } from '../src/lib/theme.ts';
 import { LineFlagEvent, LineFlagMark, LineFlagMatch } from '../src/lib/types.ts';
 
 const PALETTE = {
-  event: '#event',
-  mark: '#mark',
-  matchLine: '#match',
+  event: '#fff9e2af',
+  mark: '#ff74c7ec',
+  matchBack: '#fff2c97d',
 } as unknown as Palette;
 
 test('an empty space has no samples', () => {
@@ -48,10 +48,17 @@ test('samples stay inside the space and never repeat', () => {
 test('an event outranks a mark, a mark outranks a match', () => {
   assert.equal(
     flagColor(LineFlagEvent | LineFlagMark | LineFlagMatch, PALETTE),
-    '#event',
+    '#f9e2af',
   );
-  assert.equal(flagColor(LineFlagMark | LineFlagMatch, PALETTE), '#mark');
-  assert.equal(flagColor(LineFlagMatch, PALETTE), '#match');
+  assert.equal(flagColor(LineFlagMark | LineFlagMatch, PALETTE), '#74c7ec');
+  assert.equal(flagColor(LineFlagMatch, PALETTE), '#f2c97d');
+});
+
+test('the #aarrggbb palette never reaches the canvas as it is', () => {
+  // Eight digits read as #rrggbbaa in CSS: the alpha prefix has to go.
+  for (const flag of [LineFlagEvent, LineFlagMark, LineFlagMatch]) {
+    assert.match(flagColor(flag, PALETTE), /^#[0-9a-f]{6}$/i);
+  }
 });
 
 test('a line without a known flag has no colour', () => {

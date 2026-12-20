@@ -1,0 +1,326 @@
+/* Primitives in src/ui. They only compose tokens; a call site adds its own
+   class for the states that are specific to it. */
+.ui-icon {
+  display: block;
+  flex: none;
+}
+
+.ui-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: var(--control-h-md);
+  padding: 0 var(--space-3);
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ui-btn--sm {
+  height: var(--control-h-sm);
+  padding: 0 var(--space-2);
+  font-size: var(--text-xs);
+}
+
+.ui-btn--lg {
+  height: var(--control-h-lg);
+}
+
+.ui-btn--solid {
+  border-color: var(--overlay);
+  background: var(--surface);
+  color: var(--sub);
+}
+
+.ui-btn--solid:hover:not(:disabled) {
+  background: var(--overlay);
+  color: var(--text);
+}
+
+.ui-btn--primary {
+  border-color: var(--accent-border);
+  background: var(--accent-bg);
+  color: var(--accent-text);
+}
+
+.ui-btn--primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+
+.ui-btn--active {
+  border-color: var(--accent-border);
+  background: var(--accent-bg);
+  color: var(--accent-text);
+}
+
+.ui-btn:disabled {
+  opacity: var(--disabled-opacity);
+  cursor: default;
+}
+
+.ui-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--control-h-lg);
+  height: var(--control-h-lg);
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--sub);
+  cursor: pointer;
+}
+
+.ui-icon-btn--md {
+  width: var(--control-h-md);
+  height: var(--control-h-md);
+}
+
+.ui-icon-btn--sm {
+  width: var(--control-h-sm);
+  height: var(--control-h-sm);
+}
+
+.ui-icon-btn:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.ui-icon-btn--active {
+  background: var(--accent-bg);
+  color: var(--accent-text);
+}
+
+.ui-icon-btn:disabled {
+  opacity: var(--disabled-opacity);
+  cursor: default;
+}
+
+.ui-switch {
+  flex: none;
+  position: relative;
+  width: 30px;
+  height: 18px;
+  margin: 0;
+  appearance: none;
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
+  background: var(--overlay);
+  cursor: pointer;
+  transition: background-color var(--motion-fast) var(--ease-out);
+}
+
+.ui-switch::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--text);
+  transition: transform var(--motion-fast) var(--ease-out);
+}
+
+.ui-switch:checked {
+  background: var(--accent-bg);
+}
+
+.ui-switch:checked::after {
+  background: var(--accent-text);
+  transform: translateX(12px);
+}
+
+.ui-switch:disabled {
+  opacity: var(--disabled-opacity);
+  cursor: default;
+}
+
+.ui-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--control-h-lg);
+  height: var(--control-h-md);
+  padding: 0 5px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  color: var(--sub);
+  font: var(--text-sm) / 1 var(--font-mono);
+  cursor: pointer;
+  user-select: none;
+}
+
+.ui-toggle:hover {
+  background: var(--hover);
+}
+
+.ui-toggle--on {
+  border-color: var(--accent-border);
+  background: var(--accent-bg);
+  color: var(--accent-text);
+}
+
+.ui-toggle--disabled {
+  opacity: var(--disabled-opacity);
+  cursor: default;
+}
+
+.ui-toggle input {
+  display: none;
+}
+
+/* Quiet trigger shared by the text selects and pickers. It stays plain text at
+   rest; the surface and chevron appear on hover, keyboard focus or when open. */
+.ui-quiet-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: var(--control-h-md);
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--sub);
+  font-size: var(--text-xs);
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background-color var(--motion-fast) var(--ease-out),
+    color var(--motion-fast) var(--ease-out);
+}
+
+.ui-quiet-trigger:hover:not(:disabled),
+.ui-quiet-trigger:focus-visible,
+.ui-quiet-trigger[aria-expanded='true'] {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.ui-quiet-trigger:disabled {
+  opacity: var(--disabled-opacity);
+  cursor: default;
+}
+
+.ui-quiet-trigger .trigger-chevron {
+  flex: none;
+  color: var(--muted);
+  opacity: 0;
+  transition:
+    opacity var(--motion-fast) var(--ease-out),
+    transform var(--motion-fast) var(--ease-out);
+}
+
+.ui-quiet-trigger:hover:not(:disabled) .trigger-chevron,
+.ui-quiet-trigger:focus-visible .trigger-chevron,
+.ui-quiet-trigger[aria-expanded='true'] .trigger-chevron {
+  opacity: 1;
+}
+
+.ui-quiet-trigger[aria-expanded='true'] .trigger-chevron {
+  transform: rotate(180deg);
+}
+
+.ui-menu-select-value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ui-menu-select-dots {
+  display: inline-flex;
+  flex: none;
+  gap: 3px;
+}
+
+.ui-menu-select-dots i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.ui-menu-select-popover {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  z-index: var(--z-popover);
+  max-height: min(60vh, 420px);
+  padding: 4px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-overlay);
+  background: var(--surface);
+  box-shadow: var(--shadow-popover);
+  opacity: 0;
+  transform: translateY(4px);
+  transition:
+    opacity var(--motion-exit) var(--ease-in),
+    transform var(--motion-exit) var(--ease-in);
+}
+
+.ui-menu-select-popover.open {
+  opacity: 1;
+  transform: translateY(0);
+  animation: ui-menu-select-enter var(--motion-enter) var(--ease-out);
+}
+
+@keyframes ui-menu-select-enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.ui-menu-select-option {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: var(--menu-item-h);
+  padding: 0 8px 0 6px;
+  border: 0;
+  border-radius: var(--radius-item);
+  background: transparent;
+  color: var(--text);
+  font-size: var(--text-sm);
+  text-align: left;
+  cursor: pointer;
+}
+
+.ui-menu-select-option:hover,
+.ui-menu-select-option:focus {
+  background: var(--hover);
+  outline: none;
+}
+
+.ui-menu-select-option[aria-selected='true'] {
+  background: var(--menu-selected-bg);
+}
+
+.ui-menu-select-option[aria-selected='true']:hover,
+.ui-menu-select-option[aria-selected='true']:focus {
+  background: var(--menu-selected-hover-bg);
+}
+
+.ui-menu-select-check {
+  display: inline-flex;
+  flex: none;
+  width: 12px;
+  color: var(--text);
+  visibility: hidden;
+}
+
+.ui-menu-select-option[aria-selected='true'] .ui-menu-select-check {
+  visibility: visible;
+}

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { t } from '../lib/i18n';
   import { dismissNotice, notices } from '../lib/notice';
+  import IconButton from '../ui/IconButton.svelte';
 </script>
 
 {#if $notices.length > 0}
@@ -14,7 +15,14 @@
         {#if notice.detail}
           <span class="notice-detail">{notice.detail}</span>
         {/if}
-        <button class="ghost" title={$t('common.close')} on:click={() => dismissNotice(notice.id)}>×</button>
+        <IconButton
+          class="notice-close"
+          icon="x"
+          size="sm"
+          iconSize={13}
+          label={$t('common.close')}
+          on:click={() => dismissNotice(notice.id)}
+        />
       </div>
     {/each}
   </div>

@@ -22,7 +22,7 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
   import { sortedIndexAtOrBefore, windowContains } from '../lib/selection/projection-window';
   import { toHtmlColor } from '../lib/highlighters';
   import type { LineChunk, QuickHighlighterDef } from '../lib/types';
-  import { LineFlagEvent, LineFlagMark, LineFlagMatch } from '../lib/types';
+  import { LineFlagEvent, LineFlagMark } from '../lib/types';
   import { textCells } from '../lib/viewport-cells';
   import {
     DEFAULT_LINE_HEIGHT,
@@ -40,6 +40,7 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
   import { keepsWindow, planReload, type ReloadPlanInput } from '../lib/projection-reload';
   import { notify } from '../lib/notice';
   import type { Palette } from '../lib/theme';
+  import Button from '../ui/Button.svelte';
   import Minimap from './Minimap.svelte';
 
   export let api: ApiClient;
@@ -94,6 +95,7 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
     wordHighlight: string;
     fontSizeChange: number;
     contextMenu: SelectionContextRequest;
+    requestVisibility: string;
   }>();
 
   // The row height comes from the same font settings the log view uses, with
@@ -1438,11 +1440,26 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
         <div class="filtered-empty">{$t('filter.searching')}</div>
       {:else if total === 0}
         <div class="filtered-empty">
-          {searchId === null
-            ? visibility.includes('marks')
-              ? $t('filter.noMarks')
-              : $t('filter.noSearch')
-            : $t('filter.noMatches')}
+          <p>
+            {searchId === null
+              ? visibility === 'marks'
+                ? $t('filter.noMarks')
+                : $t('filter.noSearch')
+              : $t('filter.noMatches')}
+          </p>
+          {#if searchId === null && visibility === 'marks'}
+            <p class="filtered-empty-hint">{$t('filter.noMarksHint')}</p>
+            <Button variant="solid" size="sm" on:click={() => dispatch('requestVisibility', 'matches')}>
+              {$t('filter.showMatches')}
+            </Button>
+          {:else if searchId === null}
+            <p class="filtered-empty-hint">{$t('filter.noSearchHint')}</p>
+          {:else if visibility === 'matches'}
+            <p class="filtered-empty-hint">{$t('filter.noMatchesHint')}</p>
+            <Button variant="solid" size="sm" on:click={() => dispatch('requestVisibility', 'marks')}>
+              {$t('filter.showMarks')}
+            </Button>
+          {/if}
         </div>
       {:else}
         {#each rendered as row, offset (row.num)}
@@ -1467,7 +1484,6 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
           >
             <span class="filtered-flags">
               {#if row.flags & LineFlagMark}<span class="flag mark">●</span>{/if}
-              {#if row.flags & LineFlagMatch}<span class="flag match">●</span>{/if}
               {#if row.flags & LineFlagEvent}<span class="flag event">▮</span>{/if}
             </span>
             {#if showLineNumbers}

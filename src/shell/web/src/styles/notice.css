@@ -1,0 +1,60 @@
+/* ------------------------------------------------------------ user notices */
+
+.notice-host {
+  position: fixed;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: var(--z-notice);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: min(720px, 92vw);
+  /* The empty space around the stack must not swallow clicks meant for the log. */
+  pointer-events: none;
+}
+
+.notice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  border: 1px solid var(--overlay);
+  border-radius: var(--radius-overlay);
+  background: var(--surface);
+  box-shadow: var(--shadow-popover);
+  font-size: var(--text-sm);
+  pointer-events: auto;
+}
+
+.notice.success {
+  border-color: color-mix(in srgb, var(--success) 55%, transparent);
+  color: var(--success);
+}
+
+.notice.warning {
+  border-color: color-mix(in srgb, var(--warning) 55%, transparent);
+  color: var(--warning);
+}
+
+.notice.error {
+  border-color: var(--error-border);
+  background: var(--error-bg);
+  color: var(--error-text);
+}
+
+.notice.internal {
+  border-style: dashed;
+  border-color: var(--muted);
+  color: var(--muted);
+}
+
+.notice-detail {
+  font-family: 'Cascadia Mono', Consolas, monospace;
+  overflow-wrap: anywhere;
+}
+
+.notice-close {
+  margin-left: auto;
+  color: inherit;
+}

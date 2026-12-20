@@ -1,0 +1,419 @@
+/* -------------------------------------------------------------- file browser */
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-dialog);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--backdrop);
+}
+
+.modal {
+  width: min(560px, 92vw);
+  padding: 16px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-overlay);
+  background: var(--surface-2);
+  box-shadow: var(--shadow-modal);
+}
+
+.modal-title {
+  margin-bottom: 8px;
+  font-size: var(--text-lg);
+  font-weight: 600;
+}
+
+.modal-hint {
+  margin: 0 0 10px;
+  color: var(--sub);
+  font-size: var(--text-sm);
+}
+
+.location-input {
+  width: 100%;
+  font-family: 'Cascadia Mono', Consolas, monospace;
+}
+
+.modal-error {
+  margin-top: 7px;
+  color: var(--red);
+  font-size: var(--text-sm);
+}
+
+.modal-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 14px;
+}
+
+.modal-spacer {
+  flex: 1;
+}
+
+.settings-dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(760px, 94vw);
+  height: min(640px, 88vh);
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-overlay);
+  background: var(--surface-2);
+  box-shadow: var(--shadow-modal);
+}
+
+.settings-header,
+.settings-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.settings-footer {
+  justify-content: flex-end;
+  gap: 8px;
+  border-top: 1px solid var(--overlay);
+  border-bottom: none;
+}
+
+.settings-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.settings-tabs {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 130px;
+  padding: 10px 8px;
+  border-right: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.settings-tabs button {
+  justify-content: flex-start;
+  color: var(--sub);
+}
+
+.settings-tabs button.active {
+  background: var(--surface);
+  color: var(--text);
+}
+
+.settings-content {
+  flex: 1;
+  min-width: 0;
+  padding: 12px 14px;
+  overflow-y: auto;
+}
+
+.settings-section {
+  margin-bottom: 14px;
+}
+
+.settings-section-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 10px 0 8px;
+  color: var(--sub);
+  font-weight: 600;
+}
+
+.settings-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--settings-control-w);
+  align-items: center;
+  gap: var(--space-4);
+  padding: 5px 0;
+  color: var(--sub);
+}
+
+/* One control column, right aligned, so the rows read as a column of settings. */
+.settings-row > :is(select, input, .ui-switch, .color-field, .ctl) {
+  justify-self: end;
+}
+
+.settings-row > select,
+.settings-row > input[type='text'] {
+  width: 100%;
+}
+
+.settings-number {
+  width: 72px;
+  text-align: right;
+}
+
+.settings-text {
+  width: 100%;
+  font-family: var(--font-mono);
+}
+
+.settings-control {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  min-width: 0;
+}
+
+.settings-control select,
+.settings-control input {
+  width: var(--settings-control-w);
+}
+
+.recorder-card {
+  margin-bottom: 8px;
+  padding: 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+}
+
+.recorder-card-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.recorder-name,
+.recorder-command {
+  min-width: 0;
+  width: 100%;
+}
+
+.recorder-name {
+  font-weight: 600;
+}
+
+.recorder-command {
+  font-family: var(--font-mono);
+}
+
+.about-grid {
+  display: grid;
+  grid-template-columns: 130px minmax(0, 1fr);
+  gap: 8px 12px;
+  align-items: start;
+  color: var(--sub);
+  font-size: var(--text-sm);
+}
+
+.about-grid code {
+  overflow-wrap: anywhere;
+  color: var(--text);
+}
+
+.settings-hint {
+  margin: 8px 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.shortcut-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.shortcut-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 3px 0;
+  color: var(--sub);
+}
+
+.shortcut-inputs {
+  display: flex;
+  gap: 5px;
+}
+
+.shortcut-input {
+  width: 132px;
+  min-width: 92px;
+  text-align: center;
+  font-family: var(--font-mono);
+}
+
+.rule-card {
+  padding: 8px;
+  margin-bottom: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+}
+
+.rule-card.invalid {
+  border-color: var(--red);
+}
+
+.rule-error {
+  margin: 4px 0 0;
+  color: var(--red);
+  font-size: var(--text-xs);
+}
+
+.highlighter-layout {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+  height: 100%;
+  min-height: 0;
+}
+
+.highlighter-sets {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.set-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.highlighter-rules {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.set-row {
+  display: flex;
+  flex: 0 1 190px;
+  min-width: 0;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+
+.set-row.active {
+  background: var(--surface-2);
+}
+
+.set-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  padding: 2px 0;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.set-input {
+  flex: 1;
+  min-width: 0;
+  height: var(--control-h-md);
+  padding: 0 4px;
+  font-size: var(--text-sm);
+}
+
+.set-actions {
+  display: flex;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.rule-line.options .variance {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-right: 8px;
+}
+
+.rule-line.options .variance input {
+  width: 52px;
+}
+
+.rule-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.rule-line.options {
+  margin-top: 6px;
+  color: var(--sub);
+  font-size: var(--text-sm);
+}
+
+.rule-line.options label {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-right: 8px;
+}
+
+.rule-name {
+  width: 120px;
+}
+
+.rule-pattern {
+  flex: 1;
+  min-width: 200px;
+}
+
+.color-input {
+  width: 28px;
+  height: 24px;
+  padding: 1px;
+  border: 1px solid var(--overlay);
+  border-radius: var(--radius-item);
+  background: transparent;
+}
+
+/* Swatch plus free-form hex entry, so colours can be typed or picked. */
+.color-field {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+}
+
+.color-hex {
+  width: 78px;
+  height: var(--control-h-md);
+  padding: 0 5px;
+  font: var(--text-xs) / 1 var(--font-mono);
+}
+
+.color-hex.invalid {
+  border-color: var(--red);
+  color: var(--red);
+}
+
+.color-field input:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.label-index {
+  width: 20px;
+  color: var(--muted);
+  text-align: right;
+}

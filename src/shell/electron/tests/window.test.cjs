@@ -13,6 +13,13 @@ const {
   loadWindowState,
   saveWindowState,
 } = require('../electron/window-state.cjs');
+const { windowTitle } = require('../electron/window-title.cjs');
+
+test('the desktop window caption uses the app version without the Web suffix', () => {
+  assert.equal(windowTitle('26.12.06'), 'Klogg 26.12.06');
+  assert.equal(windowTitle('  '), 'Klogg');
+  assert.equal(windowTitle(undefined), 'Klogg');
+});
 
 test('adds window, file and token query parameters', () => {
   assert.equal(

@@ -1,3 +1,6 @@
+// Node runs the unit tests on the sources directly, so runtime imports need the
+// explicit extension (see allowImportingTsExtensions in tsconfig.json).
+import { toHtmlColor } from './highlighters.ts';
 import type { Palette } from './theme.ts';
 import { LineFlagEvent, LineFlagMark, LineFlagMatch } from './types.ts';
 
@@ -30,16 +33,19 @@ export function sampleLines(total: number, count = MINIMAP_SAMPLE_COUNT): number
   return [...new Set(lines)];
 }
 
-/** Colour of one sampled line, or '' when it carries no flag worth drawing. */
+/**
+ * Colour of one sampled line, or '' when it carries no flag worth drawing. The
+ * palette carries `#aarrggbb` colours; the canvas needs `#rrggbb`.
+ */
 export function flagColor(flag: number, palette: Palette): string {
   if (flag & LineFlagEvent) {
-    return palette.event;
+    return toHtmlColor(palette.event);
   }
   if (flag & LineFlagMark) {
-    return palette.mark;
+    return toHtmlColor(palette.mark);
   }
   if (flag & LineFlagMatch) {
-    return palette.matchLine;
+    return toHtmlColor(palette.matchBack);
   }
   return '';
 }

@@ -1,0 +1,199 @@
+/* ------------------------------------------------------------ empty state */
+
+.empty-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px;
+  text-align: center;
+}
+
+.empty-logo {
+  color: var(--mauve);
+  font-size: 30px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+}
+
+.welcome-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.source-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px;
+  margin-top: 8px;
+}
+
+.source-tabs button {
+  padding: 3px 9px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+
+.source-tabs button.active {
+  border-color: var(--accent-border);
+  background: var(--accent-bg);
+  color: var(--accent-text);
+}
+
+.welcome-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  width: min(720px, 92%);
+  margin-top: 12px;
+  text-align: left;
+}
+
+.welcome-panel > .settings-hint {
+  margin: 0;
+  text-align: center;
+}
+
+.recorder-source-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 9px;
+  border-radius: var(--radius-control);
+  background: var(--surface-2);
+}
+
+.recorder-source-info {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
+  color: var(--text);
+  font-size: 12px;
+}
+
+.recorder-source-info code {
+  overflow: hidden;
+  color: var(--muted);
+  font: 10px/1.4 'Cascadia Mono', Consolas, monospace;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.empty-main h2 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.empty-main p {
+  max-width: 460px;
+  margin: 0 0 6px;
+  color: var(--sub);
+  line-height: 1.6;
+}
+
+.empty-recent {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: min(620px, 92%);
+  margin-top: 14px;
+}
+
+.empty-recent-title {
+  margin-bottom: 3px;
+  color: var(--muted);
+  font-size: 11px;
+  text-align: left;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.recent-item {
+  overflow: hidden;
+  padding: 5px 8px;
+  border-radius: var(--radius-item);
+  background: var(--surface-2);
+  color: var(--sub);
+  font: var(--text-xs) / 1.4 var(--font-mono);
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.recent-item:hover {
+  background: var(--surface);
+  color: var(--text);
+}
+
+.favorite-row {
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+}
+
+.favorite-item {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.favorite-item > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.favorite-labels {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.35;
+  text-align: left;
+}
+
+.favorite-name,
+.favorite-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.favorite-name {
+  color: var(--text);
+}
+
+.favorite-path {
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.favorite-star {
+  flex: none;
+  color: var(--yellow-ink);
+}
+
+.favorite-remove {
+  flex: none;
+ 
+ 
+ 
+  color: var(--muted);
+}
+
+.favorite-remove:hover {
+  color: var(--red);
+}

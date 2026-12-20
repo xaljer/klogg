@@ -3,7 +3,8 @@
   import { languageOptions, t } from '../lib/i18n';
   import type { ClientInfo, HighlightRule, HighlighterSet, QuickHighlighterDef } from '../lib/types';
   import type { StreamStatus } from '../lib/sse';
-  import { themeList } from '../lib/theme';
+  import { resolveTheme, themeList } from '../lib/theme';
+  import { resolveWordHighlightColors } from '../lib/word-colors';
   import type { WebSettings, RecorderCommand } from '../lib/settings';
   import {
     DEFAULT_SHORTCUTS,
@@ -28,6 +29,8 @@
     toApiColor,
     toHtmlColor,
   } from '../lib/highlighters';
+  import IconButton from '../ui/IconButton.svelte';
+  import Switch from '../ui/Switch.svelte';
   import ColorField from './ColorField.svelte';
 
   export let settings: WebSettings;
@@ -47,6 +50,7 @@
     | 'about' = 'general';
   export let clientInfo: ClientInfo | null = null;
   export let connection: StreamStatus = 'connecting';
+  export let showConnection = true;
   export let availableEncodings: string[] = [];
 
   const FONT_OPTIONS: { label: string; value: string }[] = [
@@ -102,6 +106,7 @@
   }));
   let localActiveSetId = activeSetId || localSets[0]?.id || '';
   let importMessage = '';
+  let importInputEl: HTMLInputElement | undefined;
   // Derived here, not in the template: a function call inside an each block is
   // not re-evaluated when the arrays it reads are reassigned.
   $: activeRuleList = localSets.find((set) => set.id === localActiveSetId)?.rules ?? [];
@@ -295,12 +300,17 @@
         .filter((item) => item.name && item.command),
     });
   }
+  // The colour fields show what the app paints: the theme pair until the user
+  // turns the custom colours on.
+  $: wordHighlightDisplay = resolveWordHighlightColors(
+    resolveTheme(localSettings.theme),
+    localSettings,
+  );
 </script>
 
 <div class="modal-backdrop" role="presentation" on:click={() => dispatch('close')}>
   <div
     class="settings-dialog"
-    class:wide-panel={panel === 'highlighters'}
     role="dialog"
     aria-modal="true"
     aria-label={$t('settings.title')}
@@ -310,7 +320,7 @@
   >
     <div class="settings-header">
       <strong>{$t('settings.title')}</strong>
-      <button class="ghost compact" on:click={() => dispatch('close')}>×</button>
+      <IconButton icon="x" label={$t('common.close')} on:click={() => dispatch('close')} />
     </div>
 
     <div class="settings-body">
@@ -349,11 +359,11 @@
           <div class="settings-section">
             <label class="settings-row">
               <span>{$t('settings.restoreSession')}</span>
-              <input type="checkbox" bind:checked={localSettings.restoreSession} />
+              <Switch bind:checked={localSettings.restoreSession} />
             </label>
             <label class="settings-row">
               <span>{$t('settings.showInternalNotices')}</span>
-              <input type="checkbox" bind:checked={localSettings.showInternalNotices} />
+              <Switch bind:checked={localSettings.showInternalNotices} />
             </label>
             <label class="settings-row">
               <span>{$t('settings.language')}</span>
@@ -389,7 +399,7 @@
                   <option value="__custom__">{$t('settings.fontCustom')}</option>
                 </select>
                 {#if customFont}
-                  <input class="settings-text" bind:value={localSettings.fontFamily} />
+                  <input class="settings-text" type="text" bind:value={localSettings.fontFamily} />
                 {/if}
               </div>
             </div>
@@ -406,19 +416,19 @@
             </label>
             <label class="settings-row">
               <span>{$t('settings.boldFont')}</span>
-              <input type="checkbox" bind:checked={localSettings.boldFont} />
+              <Switch bind:checked={localSettings.boldFont} />
             </label>
             <label class="settings-row">
               <span>{$t('settings.autoWrap')}</span>
-              <input type="checkbox" bind:checked={localSettings.autoWrap} />
+              <Switch bind:checked={localSettings.autoWrap} />
             </label>
             <label class="settings-row">
               <span>{$t('settings.showMainLineNumbers')}</span>
-              <input type="checkbox" bind:checked={localSettings.showMainLineNumbers} />
+              <Switch bind:checked={localSettings.showMainLineNumbers} />
             </label>
             <label class="settings-row">
               <span>{$t('settings.showFilteredLineNumbers')}</span>
-              <input type="checkbox" bind:checked={localSettings.showFilteredLineNumbers} />
+              <Switch bind:checked={localSettings.showFilteredLineNumbers} />
             </label>
             <label class="settings-row">
               <span>{$t('settings.ansiProcessing')}</span>
@@ -430,9 +440,14 @@
             </label>
             <p class="settings-hint">{$t('settings.ansiHint')}</p>
             <label class="settings-row">
+              <span>{$t('settings.wordHighlightCustom')}</span>
+              <Switch bind:checked={localSettings.customWordHighlightColors} />
+            </label>
+            <label class="settings-row">
               <span>{$t('settings.wordHighlightBackground')}</span>
               <ColorField
-                value={localSettings.wordHighlightBackground}
+                value={wordHighlightDisplay.cssBack}
+                disabled={!localSettings.customWordHighlightColors}
                 title={$t('settings.wordHighlightBackground')}
                 hexTitle={$t('settings.colorHex')}
                 on:change={(event) => {
@@ -443,7 +458,8 @@
             <label class="settings-row">
               <span>{$t('settings.wordHighlightForeground')}</span>
               <ColorField
-                value={localSettings.wordHighlightForeground}
+                value={wordHighlightDisplay.cssFore}
+                disabled={!localSettings.customWordHighlightColors}
                 title={$t('settings.wordHighlightForeground')}
                 hexTitle={$t('settings.colorHex')}
                 on:change={(event) => {
@@ -456,23 +472,23 @@
           <div class="settings-section">
             <label class="settings-row" title={$t('settings.chipModeHint')}>
               <span>{$t('settings.chipMode')}</span>
-              <input type="checkbox" bind:checked={localSettings.chipMode} />
+              <Switch bind:checked={localSettings.chipMode} />
             </label>
             <label class="settings-row">
               <span>{$t('settings.defaultSearchRegex')}</span>
-              <input type="checkbox" bind:checked={localSettings.defaultSearchRegex} />
+              <Switch bind:checked={localSettings.defaultSearchRegex} />
             </label>
             <label class="settings-row">
               <span>{$t('settings.defaultSearchCaseSensitive')}</span>
-              <input type="checkbox" bind:checked={localSettings.defaultSearchCaseSensitive} />
+              <Switch bind:checked={localSettings.defaultSearchCaseSensitive} />
             </label>
             <label class="settings-row">
               <span>{$t('settings.autoRunSearch')}</span>
-              <input type="checkbox" bind:checked={localSettings.autoRunSearch} />
+              <Switch bind:checked={localSettings.autoRunSearch} />
             </label>
             <label class="settings-row">
               <span>{$t('settings.liveSearch')}</span>
-              <input type="checkbox" bind:checked={localSettings.liveSearch} />
+              <Switch bind:checked={localSettings.liveSearch} />
             </label>
             <label class="settings-row">
               <span>{$t('settings.searchHistoryLimit')}</span>
@@ -486,7 +502,7 @@
             </label>
             <label class="settings-row">
               <span>{$t('settings.searchMatchCustom')}</span>
-              <input type="checkbox" bind:checked={localSettings.customSearchMatchColors} />
+              <Switch bind:checked={localSettings.customSearchMatchColors} />
             </label>
             <label class="settings-row">
               <span>{$t('settings.searchMatchBackground')}</span>
@@ -519,7 +535,7 @@
           <div class="settings-section">
             <label class="settings-row">
               <span>{$t('settings.autoFollow')}</span>
-              <input type="checkbox" bind:checked={localSettings.autoFollow} />
+              <Switch bind:checked={localSettings.autoFollow} />
             </label>
             <label class="settings-row">
               <span>{$t('settings.defaultEncoding')}</span>
@@ -569,17 +585,20 @@
               <div class="recorder-card-head">
                 <input
                   class="recorder-name"
+                  type="text"
                   placeholder={$t('settings.recorderName')}
                   bind:value={item.name}
                 />
-                <button
-                  class="ghost compact"
-                  title={$t('settings.removeRecorder')}
+                <IconButton
+                  icon="x"
+                  size="sm"
+                  label={$t('settings.removeRecorder')}
                   on:click={() => removeRecorder(index)}
-                >×</button>
+                />
               </div>
               <input
                 class="recorder-command"
+                type="text"
                 placeholder={$t('settings.recorderCommandPlaceholder')}
                 bind:value={item.command}
               />
@@ -599,6 +618,7 @@
                   {#each SHORTCUT_SLOT_LABELS as labelKey, slot}
                     <input
                       class="shortcut-input"
+                      type="text"
                       readonly
                       value={localSettings.shortcuts[action.id]?.[slot] ?? ''}
                       placeholder={$t(labelKey)}
@@ -615,49 +635,61 @@
             <div class="highlighter-sets">
               <div class="settings-section-title">
                 <span>{$t('settings.highlighterSets')}</span>
-                <button class="ghost compact" on:click={addSet} title={$t('settings.addSet')}>+</button>
+                <IconButton icon="plus" size="sm" label={$t('settings.addSet')} on:click={addSet} />
               </div>
-              {#each localSets as set, index (set.id)}
-                <div class="set-row" class:active={set.id === localActiveSetId}>
-                  {#if set.id === localActiveSetId}
-                    <input
-                      class="set-input"
-                      placeholder={$t('settings.setName')}
-                      bind:value={set.name}
+              <div class="set-list">
+                {#each localSets as set, index (set.id)}
+                  <div class="set-row" class:active={set.id === localActiveSetId}>
+                    {#if set.id === localActiveSetId}
+                      <input
+                        class="set-input"
+                        type="text"
+                        placeholder={$t('settings.setName')}
+                        bind:value={set.name}
+                      />
+                    {:else}
+                      <button
+                        class="set-name"
+                        title={$t('settings.activateSet')}
+                        on:click={() => selectSet(set.id)}
+                      >{set.name}</button>
+                    {/if}
+                    <IconButton
+                      icon="chevron-up"
+                      size="sm"
+                      label={$t('settings.moveUp')}
+                      disabled={index === 0}
+                      on:click={() => moveSet(index, -1)}
                     />
-                  {:else}
-                    <button
-                      class="set-name"
-                      title={$t('settings.activateSet')}
-                      on:click={() => selectSet(set.id)}
-                    >{set.name}</button>
-                  {/if}
-                  <button
-                    class="ghost compact"
-                    title={$t('settings.moveUp')}
-                    disabled={index === 0}
-                    on:click={() => moveSet(index, -1)}
-                  >↑</button>
-                  <button
-                    class="ghost compact"
-                    title={$t('settings.moveDown')}
-                    disabled={index === localSets.length - 1}
-                    on:click={() => moveSet(index, 1)}
-                  >↓</button>
-                  <button
-                    class="ghost compact"
-                    title={$t('common.delete')}
-                    disabled={localSets.length <= 1}
-                    on:click={() => removeSet(set.id)}
-                  >×</button>
-                </div>
-              {/each}
+                    <IconButton
+                      icon="chevron-down"
+                      size="sm"
+                      label={$t('settings.moveDown')}
+                      disabled={index === localSets.length - 1}
+                      on:click={() => moveSet(index, 1)}
+                    />
+                    <IconButton
+                      icon="x"
+                      size="sm"
+                      label={$t('common.delete')}
+                      disabled={localSets.length <= 1}
+                      on:click={() => removeSet(set.id)}
+                    />
+                  </div>
+                {/each}
+              </div>
               <div class="set-actions">
                 <button class="ghost compact" on:click={exportSets}>{$t('settings.exportSets')}</button>
-                <label class="ghost compact import-button">
+                <button class="ghost compact" type="button" on:click={() => importInputEl?.click()}>
                   {$t('settings.importSets')}
-                  <input type="file" accept="application/json,.json" on:change={importSets} />
-                </label>
+                </button>
+                <input
+                  bind:this={importInputEl}
+                  type="file"
+                  accept="application/json,.json"
+                  hidden
+                  on:change={importSets}
+                />
               </div>
               {#if importMessage}
                 <p class="settings-hint">{importMessage}</p>
@@ -675,10 +707,11 @@
               {#each activeRuleList as rule, index (index)}
                 <div class="rule-card" class:invalid={rule.pattern.trim() !== '' && patternError(rule) !== ''}>
                   <div class="rule-line">
-                    <input type="checkbox" bind:checked={rule.enabled} title={$t('common.enabled')} />
-                    <input
-                      class="rule-pattern"
-                      placeholder={$t('settings.pattern')}
+                    <Switch bind:checked={rule.enabled} label={$t('common.enabled')} />
+              <input
+                class="rule-pattern"
+                type="text"
+                placeholder={$t('settings.pattern')}
                       bind:value={rule.pattern}
                       on:input={() => (localSets = localSets)}
                       title={rule.pattern.trim() === '' || patternError(rule) === ''
@@ -698,27 +731,33 @@
                       hexTitle={$t('settings.colorHex')}
                       on:change={(event) => setRuleColor(rule, 'backColor', event.detail)}
                     />
-                    <button
-                      class="ghost compact"
-                      title={$t('settings.moveUp')}
+                    <IconButton
+                      icon="chevron-up"
+                      size="sm"
+                      label={$t('settings.moveUp')}
                       disabled={index === 0}
                       on:click={() => moveRule(index, -1)}
-                    >↑</button>
-                    <button
-                      class="ghost compact"
-                      title={$t('settings.moveDown')}
+                    />
+                    <IconButton
+                      icon="chevron-down"
+                      size="sm"
+                      label={$t('settings.moveDown')}
                       disabled={index === activeRuleList.length - 1}
                       on:click={() => moveRule(index, 1)}
-                    >↓</button>
-                    <button class="ghost compact" title={$t('common.delete')} on:click={() => removeRule(index)}>×</button>
+                    />
+                    <IconButton
+                      icon="x"
+                      size="sm"
+                      label={$t('common.delete')}
+                      on:click={() => removeRule(index)}
+                    />
                   </div>
                   <div class="rule-line options">
-                    <input class="rule-name" placeholder={$t('settings.nameOptional')} bind:value={rule.name} />
-                    <label><input type="checkbox" bind:checked={rule.useRegex} /> {$t('common.regex')}</label>
-                    <label><input type="checkbox" bind:checked={rule.caseSensitive} /> {$t('common.caseSensitive')}</label>
-                    <label><input type="checkbox" bind:checked={rule.onlyMatch} /> {$t('common.onlyMatch')}</label>
-                    <label><input type="checkbox" bind:checked={rule.useThemeBack} /> {$t('settings.useThemeBack')}</label>
-                    <label><input type="checkbox" bind:checked={rule.variateColors} /> {$t('common.varyColors')}</label>
+                    <label><Switch bind:checked={rule.useRegex} /> {$t('common.regex')}</label>
+                    <label><Switch bind:checked={rule.caseSensitive} /> {$t('common.caseSensitive')}</label>
+                    <label><Switch bind:checked={rule.onlyMatch} /> {$t('common.onlyMatch')}</label>
+                    <label><Switch bind:checked={rule.useThemeBack} /> {$t('settings.useThemeBack')}</label>
+                    <label><Switch bind:checked={rule.variateColors} /> {$t('common.varyColors')}</label>
                     {#if rule.variateColors}
                       <label class="variance">
                         {$t('settings.colorVariance')}
@@ -744,6 +783,7 @@
               <span class="label-index">{index + 1}</span>
               <input
                 class="rule-name"
+                type="text"
                 placeholder={$t('settings.name')}
                 value={quickLabelName(def, index)}
                 on:input={(event) => {
@@ -763,7 +803,7 @@
                 hexTitle={$t('settings.colorHex')}
                 on:change={(event) => setQuickColor(def, 'backColor', event.detail)}
               />
-              <label><input type="checkbox" bind:checked={def.useInCycle} /> {$t('common.cycle')}</label>
+              <label><Switch bind:checked={def.useInCycle} /> {$t('common.cycle')}</label>
             </div>
           {/each}
         {:else}
@@ -777,12 +817,11 @@
             <code>{clientInfo?.serverVersion ?? '-'}</code>
             <span>{$t('settings.aboutApi')}</span>
             <code>{clientInfo?.apiVersion ?? '-'}</code>
-            <span>{$t('settings.aboutConnection')}</span>
-            <code>{connectionText}</code>
-            <span>{$t('settings.aboutCapabilities')}</span>
-            <code>{clientInfo?.capabilities.join(', ') ?? '-'}</code>
+            {#if showConnection}
+              <span>{$t('settings.aboutConnection')}</span>
+              <code>{connectionText}</code>
+            {/if}
           </div>
-          <p class="settings-hint">{$t('settings.aboutHint')}</p>
         {/if}
       </section>
     </div>

@@ -5,13 +5,18 @@
   import type { TabMeta } from '../lib/types';
   import ConnectionBadge from './ConnectionBadge.svelte';
   import FileTab from './FileTab.svelte';
+  import Icon from '../ui/Icon.svelte';
+  import IconButton from '../ui/IconButton.svelte';
 
   export let tabs: TabMeta[] = [];
   export let activeId = '';
   export let connection: StreamStatus = 'connecting';
-  /** Polarity of the theme the quick toggle switches to, not the current one. */
-  export let nextDark = false;
-  export let themeHint = '';
+  /** Polarity and name of the theme in use; the button opens the picker. */
+  export let themeDark = false;
+  export let themeName = '';
+  export let themeMenuOpen = false;
+  /** The Electron shell talks to its own local server; there is no connection to show. */
+  export let showConnection = true;
 
   $: pinnedTabs = tabs.filter((tab) => tab.pinned);
   $: unpinnedTabs = tabs.filter((tab) => !tab.pinned);
@@ -21,7 +26,7 @@
     close: string;
     newTab: void;
     settings: void;
-    toggleTheme: void;
+    themeMenu: { x: number; y: number };
     contextMenu: { tabId: string; x: number; y: number };
     reorder: { id: string; targetId: string; after: boolean };
   }>();
@@ -140,28 +145,35 @@
       />
     {/each}
   </div>
-  <button class="file-tab-new" title={$t('tab.openFile')} on:click={() => dispatch('newTab')}>＋</button>
+  <IconButton
+    class="file-tab-new"
+    icon="plus"
+    size="md"
+    label={$t('tab.openFile')}
+    on:click={() => dispatch('newTab')}
+  />
   <span class="tabbar-spacer"></span>
-  <ConnectionBadge {connection} />
+  {#if showConnection}
+    <ConnectionBadge {connection} />
+  {/if}
   <button
-    class="settings-button theme-toggle"
-    title={themeHint}
-    aria-label={themeHint}
-    on:click={() => dispatch('toggleTheme')}
+    class="ui-quiet-trigger theme-toggle"
+    aria-haspopup="menu"
+    aria-expanded={themeMenuOpen}
+    aria-label={$t('tab.themePicker', { name: themeName })}
+    title={$t('tab.themePicker', { name: themeName })}
+    on:click={(event) => {
+      const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+      dispatch('themeMenu', { x: rect.left, y: rect.bottom + 4 });
+    }}
   >
-    {#if nextDark}
-      <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
-        <path d="M13.2 9.6A5.6 5.6 0 0 1 6.4 2.8a5.6 5.6 0 1 0 6.8 6.8Z" />
-      </svg>
-    {:else}
-      <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
-        <circle cx="8" cy="8" r="3.2" />
-        <path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M12.6 3.4l-1.4 1.4M4.8 11.2l-1.4 1.4" />
-      </svg>
-    {/if}
+    <Icon name={themeDark ? 'moon' : 'sun'} />
   </button>
-  <button class="settings-button" title={$t('tab.settings')} on:click={() => dispatch('settings')}>
-    <span class="settings-icon">⚙</span>
-    <span>{$t('tab.settings')}</span>
-  </button>
+  <IconButton
+    class="settings-button"
+    icon="gear"
+    size="md"
+    label={$t('tab.settings')}
+    on:click={() => dispatch('settings')}
+  />
 </div>

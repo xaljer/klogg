@@ -1,0 +1,171 @@
+/* ------------------------------------------------------------ filtered view */
+
+.filtered-view {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.filtered-tools {
+  display: flex;
+  gap: 2px;
+  margin-left: auto;
+}
+
+.filtered-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.filtered-scroll {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  /* The list owns its vertical position; a native scrollbar would be the
+     authority on it. */
+  overflow-x: auto;
+  overflow-y: hidden;
+  background: var(--bg);
+  font: 12px/20px 'Cascadia Mono', Consolas, monospace;
+}
+
+.filtered-row {
+  display: grid;
+  grid-template-columns: 20px 64px max-content;
+  width: 100%;
+  min-width: 100%;
+  padding: 0;
+  border: 0;
+  border-left: 2px solid transparent;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  user-select: text;
+}
+
+.filtered-row.wrapped {
+  grid-template-columns: 20px 64px minmax(0, 1fr);
+  align-items: start;
+  height: auto;
+  white-space: normal;
+}
+
+.filtered-row.wrapped .filtered-flags,
+.filtered-row.wrapped .filtered-num {
+  align-self: start;
+  padding-top: 0;
+}
+
+.filtered-row.wrapped .filtered-text {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.filtered-row:hover {
+  background: var(--hover);
+}
+
+.filtered-row.marked {
+  border-left-color: var(--mark);
+  outline: 1px solid color-mix(in srgb, var(--mark) 70%, transparent);
+  outline-offset: -1px;
+  background: color-mix(in srgb, var(--mark) 16%, transparent);
+}
+
+.filtered-row.marked:hover {
+  background: color-mix(in srgb, var(--mark) 24%, transparent);
+}
+
+.filtered-row.selected {
+  background: var(--row-selected);
+}
+
+.filtered-row.current {
+  background: var(--row-selected);
+  box-shadow:
+    inset 0 1px 0 var(--current-line),
+    inset 0 -1px 0 var(--current-line);
+}
+
+.filtered-row.marked.current {
+  background:
+    linear-gradient(var(--row-selected), var(--row-selected)),
+    color-mix(in srgb, var(--mark) 16%, transparent);
+}
+
+.filtered-flags {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+}
+
+.filtered-num {
+  padding-right: 8px;
+  color: var(--muted);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.filtered-text {
+  padding-right: 12px;
+  white-space: pre;
+  user-select: text;
+}
+
+.filtered-flags,
+.filtered-num {
+  user-select: none;
+}
+
+.filtered-text mark {
+  border-radius: 2px;
+  background: var(--match-bg);
+  color: var(--match-fg);
+}
+
+.filtered-text .word-hit {
+  border-radius: 2px;
+  background: var(--word-highlight-bg);
+  color: var(--word-highlight-fg);
+}
+
+.filtered-text::selection,
+.filtered-text *::selection {
+  background: var(--word-highlight-bg);
+  color: var(--word-highlight-fg);
+}
+
+.filtered-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 24px 16px;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  text-align: center;
+}
+
+.filtered-empty p {
+  margin: 0;
+}
+
+.filtered-empty-hint {
+  max-width: 420px;
+  line-height: 1.5;
+}
+
+.filtered-empty .ui-btn {
+  margin-top: var(--space-2);
+}
+
+.filtered-row.current .filtered-num {
+  color: var(--current-line);
+}

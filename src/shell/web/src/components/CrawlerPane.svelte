@@ -20,6 +20,7 @@
   import { t } from '../lib/i18n';
   import { describeError, noticeSnapshot, notify } from '../lib/notice';
   import { toHtmlColor } from '../lib/highlighters';
+  import type { IconName } from '../ui/icons';
   import {
     applyColorLabel as applyColorLabelToSlots,
     applyNextColorLabel,
@@ -146,6 +147,7 @@
       id: string;
       label: string;
       short?: string;
+      icon?: IconName;
       swatch?: string;
       color?: string;
       checked?: boolean;
@@ -2398,8 +2400,7 @@
         {
           id: 'quick-label-none',
           label: $t('crawler.colorLabelNone'),
-          short: '×',
-          checked: currentLabel < 0,
+          icon: 'x',
           disabled: !enabled,
         },
         ...quickDefs.map((def, index) => ({
@@ -2414,7 +2415,7 @@
         {
           id: 'quick-clear',
           label: $t('crawler.clearAllColorLabels'),
-          short: '⌫',
+          icon: 'eraser',
           disabled: quickWords.every((words) => words.length === 0),
         },
       ],
@@ -2444,8 +2445,10 @@
     // The filtered view labels one row at a time; a range has no single key.
     const labelEnabled = !!labelText && (filtered ? selectionRowCount(request) <= 1 : true);
     const items: MenuItem[] = [
-      { id: 'mark', label: markLabel },
+      { id: 'mark', label: markLabel, shortcut: shortcuts.mark?.[0] ?? 'M' },
       { id: 'sep-edit', label: '', separator: true },
+      colorLabelMenuItem(labelText, labelEnabled),
+      { id: 'sep-labels', label: '', separator: true },
       {
         id: 'copy',
         label: $t('crawler.menu.copy'),
@@ -2459,38 +2462,23 @@
         shortcut: shortcuts.copyWithColor?.[0] ?? 'Ctrl+Shift+C',
         disabled: !hasSelectionContent,
       },
-      {
-        id: 'save-file',
-        label: $t('crawler.menu.saveFile'),
-        disabled: filtered && (request.total ?? 0) === 0,
-      },
-      {
-        id: 'save-selection',
-        label: $t('crawler.menu.saveSelection'),
-        disabled: !hasSelectionContent,
-      },
-      { id: 'sep-view', label: '', separator: true },
-    ];
-    if (filtered) {
-      items.push({ id: 'jump', label: $t('crawler.menu.filteredJump') });
-    } else {
-      items.push({
-        id: 'select-all',
-        label: $t('crawler.menu.selectAll'),
-        shortcut: shortcuts.selectAll?.[0] ?? 'Ctrl+A',
-      });
-    }
-    items.push(
       { id: 'sep-search', label: '', separator: true },
       {
         id: 'replace-search',
         label: $t('crawler.menu.replaceSelection'),
+        shortcut: shortcuts.replaceSearch?.[0] ?? 'Shift+R',
         disabled: !request.portion,
       },
-      { id: 'add-search', label: $t('crawler.menu.addSearch'), disabled: !request.portion },
+      {
+        id: 'add-search',
+        label: $t('crawler.menu.addSearch'),
+        shortcut: shortcuts.addSearch?.[0] ?? 'A',
+        disabled: !request.portion,
+      },
       {
         id: 'exclude-search',
         label: $t('crawler.menu.excludeSearch'),
+        shortcut: shortcuts.excludeSearch?.[0] ?? 'Shift+E',
         disabled: !request.portion,
       },
       { id: 'sep-range', label: '', separator: true },
@@ -2510,8 +2498,29 @@
         disabled:
           !filtered && searchFromLine === null && searchToLine === null && searchMaxResults === null,
       },
-      { id: 'sep-labels', label: '', separator: true },
-      colorLabelMenuItem(labelText, labelEnabled),
+      { id: 'sep-view', label: '', separator: true },
+    ];
+    if (filtered) {
+      items.push({ id: 'jump', label: $t('crawler.menu.filteredJump') });
+    } else {
+      items.push({
+        id: 'select-all',
+        label: $t('crawler.menu.selectAll'),
+        shortcut: shortcuts.selectAll?.[0] ?? 'Ctrl+A',
+      });
+    }
+    items.push(
+      { id: 'sep-save', label: '', separator: true },
+      {
+        id: 'save-file',
+        label: $t('crawler.menu.saveFile'),
+        disabled: filtered && (request.total ?? 0) === 0,
+      },
+      {
+        id: 'save-selection',
+        label: $t('crawler.menu.saveSelection'),
+        disabled: !hasSelectionContent,
+      },
     );
     const position = menuPosition(request.x, request.y, items.length);
     contextMenu = { ...position, items, payload: request, kind: 'log' };
@@ -3010,6 +3019,18 @@
       : (viewportRef?.hasRowSelection?.() ?? false);
   }
 
+  /** Whether the main view holds an xterm-native word or column selection. */
+  export function hasNativeSelection(): boolean {
+    return !filteredRef?.hasFocus() && !!viewportRef?.nativeSelectionText?.();
+  }
+
+  export function copyNativeSelection(): void {
+    const text = viewportRef?.nativeSelectionText?.() ?? '';
+    if (text) {
+      void copyText(text);
+    }
+  }
+
   export function copyRowSelection(): void {
     if (!hasRowSelection()) {
       return;
@@ -3318,6 +3339,7 @@
           on:selection={(event) => applySelectionTime('filtered', event.detail)}
           on:fontSizeChange={(event) => dispatch('fontSizeChange', event.detail)}
           on:contextMenu={(event) => openLogContext({ ...event.detail, source: 'filtered' })}
+          on:requestVisibility={(event) => changeVisibility(event.detail)}
         />
       {:else}
         <div class="filtered-view">

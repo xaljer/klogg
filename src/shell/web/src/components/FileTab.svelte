@@ -2,6 +2,8 @@
   import { createEventDispatcher } from 'svelte';
   import { t } from '../lib/i18n';
   import type { TabMeta } from '../lib/types';
+  import Icon from '../ui/Icon.svelte';
+  import IconButton from '../ui/IconButton.svelte';
 
   export let tab: TabMeta;
   export let active = false;
@@ -45,32 +47,27 @@
   }}
   on:contextmenu={(event) => {
     event.preventDefault();
+    // A right click does not focus a tab on its own; the menu gives the focus
+    // back to whatever was focused when it opened.
+    (event.currentTarget as HTMLElement).focus();
     dispatch('contextMenu', { tabId: tab.id, x: event.clientX, y: event.clientY });
   }}
 >
   {#if tab.pinned}
     <span class="file-tab-pin" title={$t('app.tab.pinned')} aria-label={$t('app.tab.pinned')}>
-      <svg
-        viewBox="0 0 16 16"
-        width="14"
-        height="14"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="1.4"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-        aria-hidden="true"
-      >
-        <path d="M9.8 2.1 13.9 6.2" />
-        <path d="M11.2 3.5 9.3 5.4 6.2 6.1 9.9 9.8 10.6 6.7 12.5 4.8Z" />
-        <path d="M6.3 9.7 2.4 13.6" />
-      </svg>
+      <Icon name="pin" size={13} />
     </span>
   {/if}
   <span class="file-tab-title">{titleOf(tab)}</span>
-  <button
+  <IconButton
     class="file-tab-close"
-    title={$t('tab.close')}
-    on:click|stopPropagation={() => dispatch('close', tab.id)}
-  >×</button>
+    icon="x"
+    size="sm"
+    iconSize={12}
+    label={$t('tab.close')}
+    on:click={(event) => {
+      event.stopPropagation();
+      dispatch('close', tab.id);
+    }}
+  />
 </div>

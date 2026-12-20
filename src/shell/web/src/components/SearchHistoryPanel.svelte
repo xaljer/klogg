@@ -1,6 +1,7 @@
 <script lang="ts">
   import { createEventDispatcher, onMount, tick } from 'svelte';
   import { fuzzyFilter } from '../lib/fuzzy';
+  import IconButton from '../ui/IconButton.svelte';
   import { t } from '../lib/i18n';
 
   export let history: string[] = [];
@@ -106,11 +107,17 @@
               title={item}
               on:click={() => pick(item)}
             >{item}</button>
-            <button
+            <IconButton
               class="history-entry-remove"
-              title={$t('search.historyRemove')}
-              on:click|stopPropagation={() => dispatch('remove', item)}
-            >×</button>
+              icon="x"
+              size="sm"
+              iconSize={12}
+              label={$t('search.historyRemove')}
+              on:click={(event) => {
+                event.stopPropagation();
+                dispatch('remove', item);
+              }}
+            />
           </div>
         {/each}
       {:else}
@@ -152,14 +159,17 @@
         }}
       />
       {#if query}
-        <button
+        <IconButton
           class="history-search-clear"
-          title={$t('common.clear')}
+          icon="x"
+          size="sm"
+          iconSize={12}
+          label={$t('common.clear')}
           on:click={() => {
             query = '';
             searchEl?.focus();
           }}
-        >×</button>
+        />
       {/if}
     </div>
     <button

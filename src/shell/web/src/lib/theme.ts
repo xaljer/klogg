@@ -9,7 +9,6 @@ export interface Palette {
   matchLine: string;
   mark: string;
   event: string;
-  currentLineBack: string;
 }
 
 export type ThemeName = 'mocha' | 'latte' | 'nord' | 'nord-light' | 'spring';
@@ -21,6 +20,8 @@ export interface ThemeDefinition {
   dark: boolean;
   /** Colours consumed by the server renderer and the minimap canvas. */
   palette: Palette;
+  /** Severity colours of the default highlight rules, as #aarrggbb. */
+  severity: { error: string; warning: string };
   xterm: Record<string, string>;
   /** CSS custom properties; the only source of colour for app.css. */
   css: Record<string, string>;
@@ -45,8 +46,8 @@ const mocha: ThemeDefinition = {
     matchLine: argb('#f38ba8'),
     mark: argb('#74c7ec'),
     event: argb('#f9e2af'),
-    currentLineBack: argb('#2a2b3a'),
   },
+  severity: { error: argb('#f38ba8'), warning: argb('#f9e2af') },
   xterm: {
     background: '#1e1e2e',
     foreground: '#cdd6f4',
@@ -93,8 +94,6 @@ const mocha: ThemeDefinition = {
     '--accent-text': '#eef3ff',
     '--accent-sub': '#c3cdf0',
     '--on-highlight': '#1e1e2e',
-    '--current-line-bg': 'rgba(249, 226, 175, 0.035)',
-    '--current-line-gutter': 'rgba(249, 226, 175, 0.07)',
     '--error-bg': '#3a2028',
     '--error-border': '#6d2c3a',
     '--error-text': '#f5c2cf',
@@ -118,8 +117,8 @@ const latte: ThemeDefinition = {
     matchLine: argb('#d20f39'),
     mark: argb('#1259c7'),
     event: argb('#df8e1d'),
-    currentLineBack: argb('#e6e9ef'),
   },
+  severity: { error: argb('#d20f39'), warning: argb('#8f5300') },
   xterm: {
     background: '#eff1f5',
     foreground: '#4c4f69',
@@ -166,8 +165,6 @@ const latte: ThemeDefinition = {
     '--accent-text': '#ffffff',
     '--accent-sub': '#dbe4ff',
     '--on-highlight': '#2f3244',
-    '--current-line-bg': 'rgba(223, 142, 29, 0.08)',
-    '--current-line-gutter': 'rgba(223, 142, 29, 0.12)',
     '--error-bg': '#f5d9de',
     '--error-border': '#d20f39',
     '--error-text': '#8a1c2b',
@@ -192,8 +189,8 @@ const nord: ThemeDefinition = {
     matchLine: argb('#bf616a'),
     mark: argb('#88c0d0'),
     event: argb('#ebcb8b'),
-    currentLineBack: argb('#3b4252'),
   },
+  severity: { error: argb('#dc8790'), warning: argb('#ebcb8b') },
   xterm: {
     background: '#2e3440',
     foreground: '#d8dee9',
@@ -240,8 +237,6 @@ const nord: ThemeDefinition = {
     '--accent-text': '#eceff4',
     '--accent-sub': '#e6eef7',
     '--on-highlight': '#2e3440',
-    '--current-line-bg': 'rgba(235, 203, 139, 0.05)',
-    '--current-line-gutter': 'rgba(235, 203, 139, 0.09)',
     '--error-bg': '#3b2a30',
     '--error-border': '#8a4a55',
     '--error-text': '#eec9d0',
@@ -266,8 +261,8 @@ const nordLight: ThemeDefinition = {
     matchLine: argb('#bf616a'),
     mark: argb('#21738f'),
     event: argb('#b8860b'),
-    currentLineBack: argb('#e2e8f0'),
   },
+  severity: { error: argb('#b04a54'), warning: argb('#7d5f18') },
   xterm: {
     background: '#eceff4',
     foreground: '#2e3440',
@@ -314,8 +309,6 @@ const nordLight: ThemeDefinition = {
     '--accent-text': '#eceff4',
     '--accent-sub': '#dfe8f4',
     '--on-highlight': '#2e3440',
-    '--current-line-bg': 'rgba(94, 129, 172, 0.10)',
-    '--current-line-gutter': 'rgba(94, 129, 172, 0.16)',
     '--error-bg': '#f7e0e4',
     '--error-border': '#b04a54',
     '--error-text': '#8a2630',
@@ -340,8 +333,8 @@ const spring: ThemeDefinition = {
     matchLine: argb('#d92b5c'),
     mark: argb('#1466b8'),
     event: argb('#c47a12'),
-    currentLineBack: argb('#e5f4ea'),
   },
+  severity: { error: argb('#c21f4b'), warning: argb('#8a5a00') },
   xterm: {
     background: '#eef7f2',
     foreground: '#2a475f',
@@ -388,8 +381,6 @@ const spring: ThemeDefinition = {
     '--accent-text': '#ffffff',
     '--accent-sub': '#dff3ec',
     '--on-highlight': '#1b2c36',
-    '--current-line-bg': 'rgba(44, 150, 120, 0.09)',
-    '--current-line-gutter': 'rgba(44, 150, 120, 0.14)',
     '--error-bg': '#fbe4e8',
     '--error-border': '#d92b5c',
     '--error-text': '#8a1c34',

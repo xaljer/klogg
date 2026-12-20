@@ -4,6 +4,10 @@
   import type { SearchChip } from '../lib/types';
   import { normalizeContextCount, type SearchContextMode } from '../lib/search-context';
   import SearchContextControl from './SearchContextControl.svelte';
+  import Icon from '../ui/Icon.svelte';
+  import IconButton from '../ui/IconButton.svelte';
+  import MenuSelect from '../ui/MenuSelect.svelte';
+  import Toggle from '../ui/Toggle.svelte';
   import SearchHistoryPanel from './SearchHistoryPanel.svelte';
 
   export let visibility = 'marks-matches';
@@ -107,6 +111,20 @@
 
   $: canRun = chipMode ? chips.length > 0 : !!pattern.trim();
 
+  // The dots repeat the gutter flag colours, so a combination says what it is
+  // made of without reading the label.
+  $: visibilityOptions = [
+    { value: 'marks-matches', label: $t('search.marksMatches'), dots: ['var(--mark)', 'var(--mauve)'] },
+    {
+      value: 'marks-matches-events',
+      label: $t('search.marksMatchesEvents'),
+      dots: ['var(--mark)', 'var(--mauve)', 'var(--yellow-ink)'],
+    },
+    { value: 'marks', label: $t('search.marks'), dots: ['var(--mark)'] },
+    { value: 'matches', label: $t('search.matchesOnly'), dots: ['var(--mauve)'] },
+    { value: 'events', label: $t('search.events'), dots: ['var(--yellow-ink)'] },
+  ];
+
   function changeVisibility(): void {
     dispatch('visibilityChange', visibility);
   }
@@ -181,33 +199,49 @@
 </script>
 
 <div class="searchbar" bind:this={searchbarEl}>
-  <select
+  <MenuSelect
     class="visibility"
-    bind:value={visibility}
-    on:change={changeVisibility}
-    disabled={disabled}
-    title={$t('search.visibilityTitle')}
-  >
-    <option value="marks-matches">{$t('search.marksMatches')}</option>
-    <option value="marks-matches-events">{$t('search.marksMatchesEvents')}</option>
-    <option value="marks">{$t('search.marks')}</option>
-    <option value="matches">{$t('search.matchesOnly')}</option>
-    <option value="events">{$t('search.events')}</option>
-  </select>
+    label={$t('search.visibilityTitle')}
+    value={visibility}
+    options={visibilityOptions}
+    {disabled}
+    on:change={(event) => {
+      visibility = event.detail;
+      changeVisibility();
+    }}
+  />
 
   <div class="search-options" role="group" aria-label={$t('search.optionsLabel')}>
-    <label class="toggle" class:active={caseSensitive} title={$t('search.case')}>
-      <input type="checkbox" bind:checked={caseSensitive} disabled={disabled} />
-      Aa
-    </label>
-    <label class="toggle" class:active={regex} title={$t('search.regex')}>
-      <input type="checkbox" bind:checked={regex} disabled={disabled} />
-      .*
-    </label>
-    <label class="toggle" class:active={invert} title={$t('search.invert')}>
-      <input type="checkbox" bind:checked={invert} disabled={disabled} />
-      !
-    </label>
+    <Toggle
+      class="toggle"
+      label={$t('search.case')}
+      pressed={caseSensitive}
+      {disabled}
+      on:change={(event) => (caseSensitive = event.detail)}>Aa</Toggle
+    >
+    <Toggle
+      class="toggle"
+      label={$t('search.regex')}
+      pressed={regex}
+      {disabled}
+      on:change={(event) => (regex = event.detail)}>.*</Toggle
+    >
+    <Toggle
+      class="toggle"
+      label={$t('search.invert')}
+      pressed={invert}
+      {disabled}
+      on:change={(event) => (invert = event.detail)}>!</Toggle
+    >
+    <Toggle
+      class="toggle live-toggle"
+      label={$t('search.liveTitle')}
+      pressed={liveSearch}
+      {disabled}
+      on:change={(event) => dispatch('liveSearchChange', event.detail)}
+    >
+      <Icon name="refresh" size={13} />
+    </Toggle>
   </div>
 
   <SearchContextControl
@@ -219,51 +253,66 @@
 
   <div class="search-combo" bind:this={comboEl}>
     {#if chipMode}
-      <div class="chip-entry">
-        <button
-          class="chip-not"
-          class:active={chipNegate}
-          title={$t('search.chipNotTitle')}
-          disabled={disabled}
-          on:click={() => (chipNegate = !chipNegate)}
-        >NOT</button>
-        <div class="chip-list">
-          {#each chips as chip, index (chip.id)}
-            <span class="search-chip {chip.type}" title={chipText(chip)}>
-              {#if editingIndex === index}
-                <input
-                  class="search-chip-edit"
-                  type="text"
-                  spellcheck="false"
-                  bind:value={editingValue}
-                  bind:this={editInputEl}
-                  on:keydown={(event) => {
-                    if (event.key === 'Enter') {
-                      event.preventDefault();
-                      commitChipEdit();
-                    } else if (event.key === 'Escape') {
-                      event.preventDefault();
-                      cancelChipEdit();
-                    }
-                  }}
-                  on:blur={cancelChipEdit}
-                />
-              {:else}
+      <div class="chip-entry" class:has-chips={chips.length > 0}>
+        {#if chips.length}
+          <IconButton
+            class="chip-clear"
+            icon="x"
+            size="sm"
+            iconSize={12}
+            label={$t('search.clearChips')}
+            on:click={() => dispatch('clear')}
+          />
+          <div class="chip-list">
+            {#each chips as chip, index (chip.id)}
+              <span class="search-chip {chip.type}" title={chipText(chip)}>
+                {#if editingIndex === index}
+                  <input
+                    class="search-chip-edit"
+                    type="text"
+                    spellcheck="false"
+                    bind:value={editingValue}
+                    bind:this={editInputEl}
+                    on:keydown={(event) => {
+                      if (event.key === 'Enter') {
+                        event.preventDefault();
+                        commitChipEdit();
+                      } else if (event.key === 'Escape') {
+                        event.preventDefault();
+                        cancelChipEdit();
+                      }
+                    }}
+                    on:blur={cancelChipEdit}
+                  />
+                {:else}
+                  <button
+                    type="button"
+                    class="search-chip-label"
+                    title={$t('search.chipEdit')}
+                    on:click={() => void beginChipEdit(index, chip)}
+                  >{chipText(chip)}</button>
+                {/if}
                 <button
-                  type="button"
-                  class="search-chip-label"
-                  title={$t('search.chipEdit')}
-                  on:click={() => void beginChipEdit(index, chip)}
-                >{chipText(chip)}</button>
-              {/if}
-              <button
-                class="search-chip-remove"
-                title={$t('search.chipRemove')}
-                disabled={disabled}
-                on:click={() => dispatch('chipRemove', index)}
-              >×</button>
-            </span>
-          {/each}
+                  class="search-chip-remove"
+                  title={$t('search.chipRemove')}
+                  aria-label={$t('search.chipRemove')}
+                  disabled={disabled}
+                  on:click={() => dispatch('chipRemove', index)}
+                >
+                  <Icon name="x" size={11} />
+                </button>
+              </span>
+            {/each}
+          </div>
+        {/if}
+        <div class="chip-new">
+          <button
+            class="chip-not"
+            class:active={chipNegate}
+            title={$t('search.chipNotTitle')}
+            disabled={disabled}
+            on:click={() => (chipNegate = !chipNegate)}
+          >NOT</button>
           <input
             class="chip-input"
             type="text"
@@ -274,13 +323,6 @@
             on:keydown={(event) => event.key === 'Enter' && submitChip()}
           />
         </div>
-        {#if chips.length}
-          <button
-            class="chip-clear"
-            title={$t('search.clearChips')}
-            on:click={() => dispatch('clear')}
-          >×</button>
-        {/if}
       </div>
     {:else}
       <div class="search-entry">
@@ -295,19 +337,29 @@
           on:focus={() => dispatch('historyRefresh')}
         />
         {#if pattern}
-          <button class="search-clear" title={$t('search.clear')} on:click={() => dispatch('clear')}>×</button>
+          <IconButton
+            class="search-clear"
+            icon="x"
+            size="sm"
+            iconSize={12}
+            label={$t('search.clear')}
+            on:click={() => dispatch('clear')}
+          />
         {/if}
       </div>
     {/if}
 
     <button
-      class="search-history-toggle"
+      class="ui-icon-btn ui-icon-btn--sm search-history-toggle"
       class:active={historyOpen}
       title={$t('search.history')}
+      aria-label={$t('search.history')}
       disabled={disabled || history.length === 0}
       aria-expanded={historyOpen}
       on:click={toggleHistory}
-    >▾</button>
+    >
+      <Icon name="chevron-down" size={13} />
+    </button>
 
     {#if historyOpen}
       <SearchHistoryPanel
@@ -324,29 +376,21 @@
     {/if}
   </div>
 
-  <button
-    class="ghost compact live-toggle"
-    class:active={liveSearch}
-    title={$t('search.liveTitle')}
-    aria-pressed={liveSearch}
-    disabled={disabled}
-    on:click={() => dispatch('liveSearchChange', !liveSearch)}
-  >⟳</button>
-
   {#if running && !quiet}
-    <button class="icon search-action" title={$t('search.stop')} on:click={() => dispatch('stop')}>■</button>
+    <IconButton
+      class="search-action"
+      icon="stop"
+      label={$t('search.stop')}
+      on:click={() => dispatch('stop')}
+    />
   {:else}
-    <button
-      class="icon search-action"
-      title={$t('search.run')}
-      on:click={() => dispatch('run')}
+    <IconButton
+      class="search-action"
+      icon="search"
+      label={$t('search.run')}
       disabled={disabled || !canRun}
-    >
-      <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5">
-        <circle cx="7" cy="7" r="4.2" />
-        <path d="M10.2 10.2 14 14" />
-      </svg>
-    </button>
+      on:click={() => dispatch('run')}
+    />
   {/if}
 
   {#if running && !quiet}
@@ -355,18 +399,20 @@
     </div>
   {/if}
   <div class="search-match-nav">
-    <button
-      class="icon tiny"
-      title={$t('filter.prevMatch')}
+    <IconButton
+      icon="chevron-up"
+      size="sm"
+      label={$t('filter.prevMatch')}
+      disabled={disabled || totalMatches === 0}
       on:click={() => dispatch('prevMatch')}
+    />
+    <IconButton
+      icon="chevron-down"
+      size="sm"
+      label={$t('filter.nextMatch')}
       disabled={disabled || totalMatches === 0}
-    >↑</button>
-    <button
-      class="icon tiny"
-      title={$t('filter.nextMatch')}
       on:click={() => dispatch('nextMatch')}
-      disabled={disabled || totalMatches === 0}
-    >↓</button>
+    />
     <span class="search-info">{infoText}</span>
   </div>
 </div>

@@ -78,6 +78,9 @@ export interface ViewportResult {
   lines: ViewportLine[];
 }
 
+/** Severity a default rule follows; its colour comes from the active theme. */
+export type RuleSeverity = 'error' | 'warning';
+
 export interface HighlightRule {
   name: string;
   pattern: string;
@@ -90,6 +93,7 @@ export interface HighlightRule {
   variateColors: boolean;
   colorVariance: number;
   enabled: boolean;
+  severity?: RuleSeverity;
 }
 
 export interface QuickHighlighterDef {

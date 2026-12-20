@@ -2,6 +2,9 @@
   import { createEventDispatcher } from 'svelte';
   import { locale, t } from '../lib/i18n';
   import type { FileInfo } from '../lib/types';
+  import Icon from '../ui/Icon.svelte';
+  import IconButton from '../ui/IconButton.svelte';
+  import MenuSelect from '../ui/MenuSelect.svelte';
 
   export let fileInfo: FileInfo | null = null;
   export let busy = false;
@@ -43,6 +46,15 @@
 
   let goLine = '';
 
+  $: encodingName = fileInfo?.encoding?.name ?? '';
+  // The current encoding stays selectable when the list does not carry it.
+  $: encodingOptions = [
+    ...(encodingName && !encodings.includes(encodingName)
+      ? [{ value: encodingName, label: encodingName }]
+      : []),
+    ...encodings.map((encoding) => ({ value: encoding, label: encoding })),
+  ];
+
   $: sizeText = fileInfo ? formatBytes(fileInfo.sizeBytes) : '';
   $: dateText = fileInfo?.lastModifiedMs ? formatDate(fileInfo.lastModifiedMs, $locale) : '';
   function formatBytes(bytes: number): string {
@@ -77,58 +89,58 @@
 
 <div class="toolbar">
   <div class="toolbar-group">
-    <button
-      class="icon favorite-toggle"
-      class:active={favorite}
-      title={favorite ? $t('favorites.remove') : $t('favorites.add')}
+    <IconButton
+      class="favorite-toggle"
+      icon={favorite ? 'star-filled' : 'star'}
+      label={favorite ? $t('favorites.remove') : $t('favorites.add')}
+      active={favorite}
+      disabled={!fileInfo}
       on:click={() => dispatch('favoriteToggle')}
-      disabled={!fileInfo}
-    >{favorite ? '★' : '☆'}</button>
-    <button class="icon" title={$t('toolbar.reload')} on:click={() => dispatch('reload')} disabled={!fileInfo || busy}>
-      <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4">
-        <path d="M13 8a5 5 0 1 1-1.5-3.6" />
-        <path d="M13 2.5v3h-3" />
-      </svg>
-    </button>
+    />
+    <IconButton
+      icon="refresh"
+      label={$t('toolbar.reload')}
+      disabled={!fileInfo || busy}
+      on:click={() => dispatch('reload')}
+    />
     {#if busy || indexing}
-      <button class="icon stop-loading" title={$t('toolbar.stopIndexing')} on:click={() => dispatch('stopLoading')}>■</button>
+      <IconButton
+        class="stop-loading"
+        icon="stop"
+        label={$t('toolbar.stopIndexing')}
+        on:click={() => dispatch('stopLoading')}
+      />
     {/if}
-    <button
-      class="icon follow-toggle"
-      data-action="follow"
-      class:active={follow}
-      title={$t('toolbar.follow')}
+  </div>
+
+  <div class="toolbar-group">
+    <IconButton
+      class="follow-toggle"
+      icon="follow"
+      label={$t('toolbar.follow')}
+      active={follow}
+      disabled={!fileInfo}
       on:click={() => dispatch('followChange', !follow)}
+    />
+    <IconButton
+      icon="top"
+      label={$t('toolbar.top')}
       disabled={!fileInfo}
-    >
-      <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4">
-        <path d="M8 2v8" />
-        <path d="m5 7 3 3 3-3" />
-        <path d="M3 13h10" />
-      </svg>
-    </button>
-    <button class="icon" title={$t('toolbar.top')} on:click={() => dispatch('top')} disabled={!fileInfo}>
-      <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4">
-        <path d="M8 14V4" />
-        <path d="m5 7 3-3 3 3" />
-        <path d="M3 2h10" />
-      </svg>
-    </button>
-    <button
-      class="icon"
-      class:active={wrap}
-      title={$t('toolbar.wrap')}
+      on:click={() => dispatch('top')}
+    />
+    <IconButton
+      icon="wrap"
+      label={$t('toolbar.wrap')}
+      active={wrap}
+      disabled={!fileInfo}
       on:click={() => dispatch('wrapChange', !wrap)}
-      disabled={!fileInfo}
-    >
-      <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4">
-        <path d="M2 4h8a3 3 0 0 1 0 6H6" />
-        <path d="m8 7-2 3 2 3" />
-      </svg>
-    </button>
-    {#if fileInfo}
+    />
+  </div>
+
+  {#if fileInfo}
+    <div class="toolbar-group recorder-group">
       <button
-        class="icon recorder-action"
+        class="ui-icon-btn recorder-action"
         class:recording={recorderRunning}
         class:bound={recorderBound && !recorderRunning}
         title={recorderTitle}
@@ -144,33 +156,10 @@
         }}
         disabled={recorderBusy || recorderTargetDisabled}
       >
-        {#if recorderRunning}
-          <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-            <rect x="4.5" y="4.5" width="7" height="7" rx="1.2" fill="currentColor" />
-          </svg>
-        {:else if recorderBound}
-          <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-            <path d="M5 3.4 12.6 8 5 12.6Z" fill="currentColor" />
-          </svg>
-        {:else}
-          <svg
-            viewBox="0 0 16 16"
-            width="14"
-            height="14"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.4"
-            stroke-linecap="round"
-            aria-hidden="true"
-          >
-            <path d="M6.1 9.9 9.9 6.1" />
-            <path d="M7.2 5.2 8.6 3.8a2.4 2.4 0 0 1 3.4 3.4l-1.4 1.4" />
-            <path d="m8.8 10.8-1.4 1.4a2.4 2.4 0 0 1-3.4-3.4l1.4-1.4" />
-          </svg>
-        {/if}
+        <Icon name={recorderRunning ? 'stop' : recorderBound ? 'play' : 'link'} />
       </button>
-    {/if}
-  </div>
+    </div>
+  {/if}
 
   <div class="toolbar-file">
     {#if fileInfo}
@@ -184,7 +173,14 @@
         }}
       >
         <span class="file-chip-name">{fileInfo.path}</span>
-        <button class="chip-close" title={$t('toolbar.closeFile')} on:click={() => dispatch('closeFile')}>×</button>
+        <IconButton
+          class="chip-close"
+          icon="x"
+          size="sm"
+          iconSize={12}
+          label={$t('toolbar.closeFile')}
+          on:click={() => dispatch('closeFile')}
+        />
       </span>
       <span class="toolbar-info size-info">{sizeText}</span>
       {#if dateText}
@@ -193,20 +189,14 @@
         </span>
       {/if}
       {#if encodings.length}
-        <select
+        <MenuSelect
           class="encoding-select"
-          title={$t('toolbar.encoding')}
-          value={fileInfo.encoding.name}
-          on:change={(event) => dispatch('encodingChange', event.currentTarget.value)}
+          label={$t('toolbar.encoding')}
+          value={encodingName}
+          options={encodingOptions}
           disabled={busy}
-        >
-          {#if !encodings.includes(fileInfo.encoding.name)}
-            <option value={fileInfo.encoding.name}>{fileInfo.encoding.name}</option>
-          {/if}
-          {#each encodings as encoding}
-            <option value={encoding}>{encoding}</option>
-          {/each}
-        </select>
+          on:change={(event) => dispatch('encodingChange', event.detail)}
+        />
       {:else}
         <span class="toolbar-info encoding-info">{fileInfo.encoding.name}</span>
       {/if}
@@ -219,15 +209,25 @@
     {#if fileInfo}
       <span class="toolbar-position">
         <span class="toolbar-info">
-          {$t('toolbar.line', {
+          {$t(currentLine !== null ? 'toolbar.line' : 'toolbar.firstLine', {
             line: currentLine !== null ? currentLine + 1 : firstLine + 1,
             total: fileInfo.totalLines.toLocaleString($locale),
           })}
         </span>
         <span class="toolbar-info">{$t('toolbar.marks', { count: marksCount })}</span>
       </span>
-      <button class="icon tiny" title={$t('toolbar.prevMark')} on:click={() => dispatch('prevMark')}>↑</button>
-      <button class="icon tiny" title={$t('toolbar.nextMark')} on:click={() => dispatch('nextMark')}>↓</button>
+      <IconButton
+        icon="chevron-up"
+        size="sm"
+        label={$t('toolbar.prevMark')}
+        on:click={() => dispatch('prevMark')}
+      />
+      <IconButton
+        icon="chevron-down"
+        size="sm"
+        label={$t('toolbar.nextMark')}
+        on:click={() => dispatch('nextMark')}
+      />
       <input
         class="go-line"
         type="text"
@@ -236,7 +236,6 @@
         bind:value={goLine}
         on:keydown={(event) => event.key === 'Enter' && submitGo()}
       />
-      <button class="ghost compact" on:click={submitGo} disabled={!goLine.trim()}>{$t('toolbar.go')}</button>
     {/if}
     {#if selectionRange}
       <span class="toolbar-info selection">{selectionRange}</span>

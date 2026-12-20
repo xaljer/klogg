@@ -6,6 +6,8 @@
   import { checkLocalOpen } from '../lib/open-guard';
   import type { RecorderCommand } from '../lib/settings';
   import type { BrowseEntry } from '../lib/types';
+  import Icon from '../ui/Icon.svelte';
+  import IconButton from '../ui/IconButton.svelte';
   
   export let api: ApiClient;
   export let startPath = '';
@@ -13,6 +15,7 @@
   export let recentFiles: string[] = [];
   export let recorderCommands: RecorderCommand[] = [];
   export let recorderTargetCommand = '';
+  export let desktop = false;
 
   type Source = 'all' | 'latest' | 'favorites' | 'directory' | 'url' | 'recorder';
 
@@ -30,6 +33,7 @@
     open: string;
     openWithRecorder: { path: string; command: string };
     manageRecorder: void;
+    openLocal: void;
   }>();
 
   let source: Source = 'all';
@@ -153,6 +157,12 @@
   }
 
   function selectSource(next: Source): void {
+    // The desktop shell opens files through the OS dialog, like the welcome
+    // page. Recorder target picking still needs the server-side directory list.
+    if (next === 'directory' && desktop && !selectedRecorderCommand && !recorderTargetCommand) {
+      dispatch('openLocal');
+      return;
+    }
     source = next;
     sourceFilter = '';
     actionError = '';
@@ -218,7 +228,7 @@
         <strong>{$t('fileBrowser.openLog')}</strong>
         <span class="muted">{$t('fileBrowser.sources')}</span>
       </div>
-      <button class="ghost icon" on:click={() => dispatch('close')} title={$t('common.close')}>×</button>
+      <IconButton icon="x" label={$t('common.close')} on:click={() => dispatch('close')} />
     </div>
 
     <div class="source-tabs file-source-tabs">
@@ -251,7 +261,7 @@
               <div class="file-source-title">{$t('favorites.title')}</div>
               {#each filteredFavorites as favorite (favorite)}
                 <button class="file-source-row" title={favorite} on:click={() => void openFile(favorite)}>
-                  <span class="file-source-primary">★ {basename(favorite)}</span>
+                  <span class="file-source-primary"><Icon name="star-filled" size={12} /> {basename(favorite)}</span>
                   <span class="file-source-secondary">{favorite}</span>
                 </button>
               {/each}
@@ -336,7 +346,7 @@
           {#if filteredFavorites.length}
             {#each filteredFavorites as favorite (favorite)}
               <button class="file-source-row" title={favorite} on:click={() => void openFile(favorite)}>
-                <span class="file-source-primary">★ {basename(favorite)}</span>
+                <span class="file-source-primary"><Icon name="star-filled" size={12} /> {basename(favorite)}</span>
                 <span class="file-source-secondary">{favorite}</span>
               </button>
             {/each}
@@ -363,6 +373,7 @@
 
       <div class="file-toolbar">
         <button class="ghost" on:click={() => parent && load(parent)} disabled={!parent}>
+          <Icon name="chevron-up" size={13} />
           {$t('fileBrowser.parent')}
         </button>
         <div class="roots">
@@ -410,7 +421,7 @@
               on:click={() => select(entry)}
               on:dblclick={() => activate(entry)}
             >
-              <span class="file-icon">{entry.directory ? '📁' : '📄'}</span>
+              <span class="file-icon"><Icon name={entry.directory ? 'folder' : 'file'} size={14} /></span>
               <span class="file-name">{entry.name}</span>
               <span class="file-size">{entry.directory ? '' : formatSize(entry.sizeBytes)}</span>
             </button>

@@ -136,6 +136,14 @@ adds a zip of the unpacked app (`klogg-<version>-win.zip`) that runs without ins
 unblock it if Windows marks the download as unsafe, then start `klogg.exe` from the
 extracted folder.
 
+### Server smoke
+
+`prepare-resources` starts the copied `klogg_server.exe` on an ephemeral port
+and runs one search (`session.connect`, `file.open`, `search.run`,
+`search.matches`) before electron-builder packages anything. A server that exits
+or answers an error aborts the pack, so a stale or broken build cannot reach
+`win-unpacked`. `KLOGG_PACK_SMOKE=0` skips the check.
+
 ### Visual C++ runtime
 
 `klogg_server.exe` links the MSVC C++ runtime dynamically, so

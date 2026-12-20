@@ -1,6 +1,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
+const { runSmoke } = require('./smoke-server.cjs');
+
 const desktopRoot = path.resolve(__dirname, '..');
 const repoRoot = path.resolve(desktopRoot, '..', '..', '..');
 const serverExeName = process.platform === 'win32' ? 'klogg_server.exe' : 'klogg_server';
@@ -116,3 +118,18 @@ if (process.platform === 'win32') {
 
 console.log(`target: ${target}`);
 console.log(`web:    ${path.dirname(webIndex)}`);
+
+// The binary that is about to ship has to start and answer a search: a stale
+// or broken build otherwise reaches the package and only fails at runtime.
+if (process.env.KLOGG_PACK_SMOKE === '0') {
+  console.warn('server smoke skipped (KLOGG_PACK_SMOKE=0)');
+} else {
+  runSmoke({ serverPath: target })
+    .then((summary) => {
+      console.log(`server smoke: ok (${summary.matches.length} matches)`);
+    })
+    .catch((error) => {
+      console.error(`server smoke failed: ${error.message}`);
+      process.exit(1);
+    });
+}

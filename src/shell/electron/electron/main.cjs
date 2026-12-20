@@ -7,6 +7,7 @@ const {
   dialog,
   ipcMain,
   nativeImage,
+  nativeTheme,
   screen,
   shell,
 } = require('electron');
@@ -241,6 +242,12 @@ function applyNavigationPolicy(win) {
   });
 }
 
+// The page paints its own theme; the window colour only covers the frames
+// before the first paint, so it follows the OS.
+function windowBackgroundColor() {
+  return nativeTheme.shouldUseDarkColors ? '#11111b' : '#eff1f5';
+}
+
 function createWindow({ id, file = '', bounds, url = '' }) {
   const existing = windows.get(id);
   if (existing && !existing.isDestroyed()) {
@@ -260,7 +267,7 @@ function createWindow({ id, file = '', bounds, url = '' }) {
     minWidth: 640,
     minHeight: 420,
     show: false,
-    backgroundColor: '#11111b',
+    backgroundColor: windowBackgroundColor(),
     title: 'klogg',
     webPreferences: {
       contextIsolation: true,
@@ -637,6 +644,14 @@ if (gotSingleInstanceLock) {
   });
 
   app.whenReady().then(async () => {
+    nativeTheme.on('updated', () => {
+      const color = windowBackgroundColor();
+      for (const win of windows.values()) {
+        if (!win.isDestroyed()) {
+          win.setBackgroundColor(color);
+        }
+      }
+    });
     app.setAppUserModelId('com.github.variar.klogg');
     try {
       await startApplication();

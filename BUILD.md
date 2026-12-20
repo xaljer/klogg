@@ -333,6 +333,11 @@ adds `klogg-<version>-win.zip`. `npm run pack` stops after
 `build\pack-unpacked.cmd` chains the three steps (Web UI build, server build, `npm run pack`)
 into one command with the same unpacked-only result.
 
+Every `npm run pack` / `dist` prepares the resources first, and preparing them runs a
+server smoke: the copied binary starts on an ephemeral port and has to answer
+`session.connect`, `file.open`, `search.run` and `search.matches` before
+electron-builder runs. Set `KLOGG_PACK_SMOKE=0` to skip it.
+
 See `src/shell/electron/README.md` for server mode and token details, and
 `docs/architecture/electron-packaging.md` for the packaging design.
 

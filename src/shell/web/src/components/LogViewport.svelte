@@ -2,9 +2,8 @@
   import { createEventDispatcher, onMount, tick } from 'svelte';
   import { t } from '../lib/i18n';
   import { describeError, notify } from '../lib/notice';
-  import { Terminal } from '@xterm/xterm';
-  import { FitAddon } from '@xterm/addon-fit';
-  import '@xterm/xterm/css/xterm.css';
+  import type { Terminal } from '@xterm/xterm';
+  import type { FitAddon } from '@xterm/addon-fit';
 
   import type { ApiClient } from '../lib/api';
   import { ApiError } from '../lib/api';
@@ -1614,38 +1613,6 @@ import { viewportWindow } from '../lib/viewport-fetch';
   }
 
   onMount(() => {
-    term = new Terminal({
-      cols: 120,
-      rows: 30,
-      scrollback: 0,
-      disableStdin: true,
-      cursorBlink: false,
-      convertEol: false,
-      fontSize,
-      lineHeight,
-      fontFamily,
-      fontWeight: boldFont ? 'bold' : 'normal',
-      theme: terminalTheme,
-    });
-
-    fitAddon = new FitAddon();
-    term.loadAddon(fitAddon);
-    term.open(host);
-    // The WebGL renderer can leave a stale half-canvas offset (or a blank
-    // viewport) after rapid splitter/window resizes on some Chromium/DPR
-    // configurations. The DOM renderer keeps the same ~55 fps at the viewport
-    // sizes used here and does not have that resize failure mode.
-    term.onSelectionChange(updateSelection);
-    selection = createSelection();
-    selection.attach();
-
-    // xterm handles wheel on its own screen and stops propagation there; capture
-    // at the viewport so both the log and the gutter stay Core-backed.
-    viewportEl.addEventListener('wheel', onWheel, { passive: false, capture: true });
-    host.addEventListener('keydown', onKeyDown, true);
-    host.addEventListener('contextmenu', onContextMenu);
-    gutterEl?.addEventListener('click', onGutterClick);
-
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target;
       if (host && target instanceof Node && host.contains(target)) {
@@ -1655,42 +1622,92 @@ import { viewportWindow } from '../lib/viewport-fetch';
     const onPointerUp = () => {
       pointerDownInView = false;
     };
-    window.addEventListener('pointerdown', onPointerDown, true);
-    window.addEventListener('pointerup', onPointerUp, true);
-    window.addEventListener('pointercancel', onPointerUp, true);
 
-    resizeObserver = new ResizeObserver(() => {
-      if (hostSizeKey() === lastHostSize) {
-        return;
+    async function mountTerminal(): Promise<void> {
+      try {
+        const [xtermModule, fitModule] = await Promise.all([
+          import('@xterm/xterm'),
+          import('@xterm/addon-fit'),
+          import('@xterm/xterm/css/xterm.css'),
+        ]);
+        if (disposed) {
+          return;
+        }
+
+        term = new xtermModule.Terminal({
+          cols: 120,
+          rows: 30,
+          scrollback: 0,
+          disableStdin: true,
+          cursorBlink: false,
+          convertEol: false,
+          fontSize,
+          lineHeight,
+          fontFamily,
+          fontWeight: boldFont ? 'bold' : 'normal',
+          theme: terminalTheme,
+        });
+        fitAddon = new fitModule.FitAddon();
+        term.loadAddon(fitAddon);
+        term.open(host);
+        // The WebGL renderer can leave a stale half-canvas offset (or a blank
+        // viewport) after rapid splitter/window resizes on some Chromium/DPR
+        // configurations. The DOM renderer keeps the same ~55 fps at the viewport
+        // sizes used here and does not have that resize failure mode.
+        term.onSelectionChange(updateSelection);
+        selection = createSelection();
+        selection.attach();
+
+        // xterm handles wheel on its own screen and stops propagation there; capture
+        // at the viewport so both the log and the gutter stay Core-backed.
+        viewportEl.addEventListener('wheel', onWheel, { passive: false, capture: true });
+        host.addEventListener('keydown', onKeyDown, true);
+        host.addEventListener('contextmenu', onContextMenu);
+        gutterEl?.addEventListener('click', onGutterClick);
+        window.addEventListener('pointerdown', onPointerDown, true);
+        window.addEventListener('pointerup', onPointerUp, true);
+        window.addEventListener('pointercancel', onPointerUp, true);
+
+        resizeObserver = new ResizeObserver(() => {
+          if (hostSizeKey() === lastHostSize) {
+            return;
+          }
+          if (dragging) {
+            scheduleDragFrame();
+            return;
+          }
+          scheduleTerminalFit();
+        });
+        resizeObserver.observe(host);
+
+        fitTerminal();
+
+        (window as any).__kloggViewport = {
+          get term() {
+            return term;
+          },
+          get rowMap() {
+            return rowMap;
+          },
+          get hOffset() {
+            return hOffset;
+          },
+          render,
+          fitTerminal,
+          selectAll,
+          clearSelection,
+          get selection() {
+            return selectionPayload(currentLine ?? firstLine, '');
+          },
+        };
+      } catch (error) {
+        if (!disposed) {
+          notify.error('logView.terminalLoadFailed', { reason: describeError(error) });
+        }
       }
-      if (dragging) {
-        scheduleDragFrame();
-        return;
-      }
-      scheduleTerminalFit();
-    });
-    resizeObserver.observe(host);
+    }
 
-    fitTerminal();
-
-    (window as any).__kloggViewport = {
-      get term() {
-        return term;
-      },
-      get rowMap() {
-        return rowMap;
-      },
-      get hOffset() {
-        return hOffset;
-      },
-      render,
-      fitTerminal,
-      selectAll,
-      clearSelection,
-      get selection() {
-        return selectionPayload(currentLine ?? firstLine, '');
-      },
-    };
+    void mountTerminal();
 
     return () => {
       disposed = true;

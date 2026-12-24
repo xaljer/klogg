@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'unsafe-inline'"
+    />
+    <meta name="color-scheme" content="light dark" />
+    <title>klogg</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #eff1f5;
+        --text: #4c4f69;
+        --accent: #1e66f5;
+      }
+
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #11111b;
+          --text: #cdd6f4;
+          --accent: #89b4fa;
+        }
+      }
+
+      html,
+      body {
+        width: 100%;
+        height: 100%;
+        margin: 0;
+        overflow: hidden;
+        background: var(--bg);
+        color: var(--text);
+      }
+
+      body {
+        display: grid;
+        place-items: center;
+        font-family: 'Segoe UI', system-ui, sans-serif;
+        user-select: none;
+      }
+
+      .boot {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 18px;
+        transform: translateY(-3vh);
+      }
+
+      .wordmark {
+        font-size: 34px;
+        font-weight: 650;
+        letter-spacing: -1px;
+      }
+
+      .track {
+        width: 112px;
+        height: 3px;
+        overflow: hidden;
+        border-radius: 999px;
+        background: color-mix(in srgb, var(--text) 14%, transparent);
+      }
+
+      .fill {
+        width: 38%;
+        height: 100%;
+        border-radius: inherit;
+        background: var(--accent);
+        animation: progress 1.15s ease-in-out infinite;
+      }
+
+      @keyframes progress {
+        from {
+          transform: translateX(-110%);
+        }
+
+        to {
+          transform: translateX(300%);
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .fill {
+          width: 100%;
+          opacity: 0.65;
+          animation: none;
+        }
+      }
+    </style>
+  </head>
+  <body role="status" aria-label="klogg">
+    <div class="boot">
+      <div class="wordmark">klogg</div>
+      <div class="track"><div class="fill"></div></div>
+    </div>
+  </body>
+</html>

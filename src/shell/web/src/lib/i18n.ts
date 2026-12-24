@@ -172,6 +172,7 @@ const zh: Record<string, string> = {
   'logView.aria': '日志视图',
   'logView.loading': '加载中…',
   'logView.renderFailed': '渲染失败：{reason}',
+  'logView.terminalLoadFailed': '终端加载失败：{reason}',
   'logView.column': '列',
   'logView.horizontalScroll': '水平滚动',
 
@@ -606,6 +607,7 @@ const en: Record<string, string> = {
   'logView.aria': 'Log view',
   'logView.loading': 'Loading…',
   'logView.renderFailed': 'Rendering failed: {reason}',
+  'logView.terminalLoadFailed': 'Terminal failed to load: {reason}',
   'logView.column': 'Col',
   'logView.horizontalScroll': 'Horizontal scroll',
 

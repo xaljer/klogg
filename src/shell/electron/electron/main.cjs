@@ -1,3 +1,6 @@
+const startupModuleTime = Date.now();
+const processStartTime = startupModuleTime - Math.round(process.uptime() * 1000);
+
 const {
   app,
   BrowserWindow,
@@ -14,6 +17,7 @@ const {
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 
 const { resolveResources } = require('./paths.cjs');
 const { resolveUserDataDir } = require('./user-data.cjs');
@@ -45,9 +49,47 @@ if (userDataDir) {
   }
 }
 
+let startupLogPath = '';
+
+function beginStartupLog() {
+  try {
+    startupLogPath = path.join(app.getPath('userData'), 'startup.log');
+    fs.mkdirSync(path.dirname(startupLogPath), { recursive: true });
+    fs.writeFileSync(
+      startupLogPath,
+      [
+        `startup ${new Date().toISOString()}`,
+        `process-start ${new Date(processStartTime).toISOString()}`,
+        `main-module ${new Date(startupModuleTime).toISOString()}`,
+        `module-load-lag-ms ${startupModuleTime - processStartTime}`,
+        '',
+      ].join('\n'),
+    );
+  } catch {
+    startupLogPath = '';
+  }
+}
+
+function logStartup(event, detail = '') {
+  if (!startupLogPath) {
+    return;
+  }
+  try {
+    fs.appendFileSync(
+      startupLogPath,
+      `+${Date.now() - startupModuleTime}ms ${event}${detail ? ` ${detail}` : ''}\n`,
+    );
+  } catch {
+    // Startup diagnostics must never block the window from opening.
+  }
+}
+
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
   app.quit();
+} else {
+  beginStartupLog();
+  logStartup('main-module', `pid=${process.pid}`);
 }
 
 app.commandLine.appendSwitch('disable-features', 'Translate,MediaRouter');
@@ -89,6 +131,9 @@ ipcMain.handle('klogg:desktop:token', () => settings.token);
 
 const windows = new Map();
 const pendingFiles = [];
+const pendingWindowLoads = new Map();
+const bootPagePath = path.join(__dirname, 'boot.html');
+const bootPageUrl = pathToFileURL(bootPagePath).href;
 
 function isChinese() {
   return app.getLocale().toLowerCase().startsWith('zh');
@@ -212,19 +257,63 @@ function localWindowUrl(windowId, file = '', url = '') {
   });
 }
 
+function isAllowedWindowUrl(rawUrl) {
+  return isLocalAppUrl(rawUrl) || rawUrl === bootPageUrl;
+}
+
+function pageKind(rawUrl) {
+  if (rawUrl === bootPageUrl) {
+    return 'boot';
+  }
+  return isLocalAppUrl(rawUrl) ? 'app' : 'other';
+}
+
+function loadWindowTarget(win, id, target) {
+  if (win.isDestroyed()) {
+    return;
+  }
+  logStartup('load-window', id);
+  win.loadURL(target).catch((error) => {
+    if (!quitting && !win.isDestroyed()) {
+      console.error(`cannot open window ${id} at ${target}`, error);
+      dialog.showErrorBox(
+        text('Cannot open klogg', '无法打开 klogg'),
+        `${target}\n${error.message}`,
+      );
+    }
+  });
+}
+
+function loadDeferredWindowTargets() {
+  const loadedIds = new Set();
+  if (!serverReady) {
+    return loadedIds;
+  }
+  for (const [id, pending] of pendingWindowLoads) {
+    pendingWindowLoads.delete(id);
+    const win = windows.get(id);
+    if (!win || win.isDestroyed()) {
+      continue;
+    }
+    loadedIds.add(id);
+    loadWindowTarget(win, id, localWindowUrl(id, pending.file, pending.url));
+  }
+  return loadedIds;
+}
+
 function applyNavigationPolicy(win) {
   win.webContents.on('will-navigate', (event, url) => {
-    if (!isLocalAppUrl(url)) {
+    if (!isAllowedWindowUrl(url)) {
       event.preventDefault();
     }
   });
   win.webContents.on('will-redirect', (event, url) => {
-    if (!isLocalAppUrl(url)) {
+    if (!isAllowedWindowUrl(url)) {
       event.preventDefault();
     }
   });
   win.webContents.on('will-frame-navigate', (event) => {
-    if (!isLocalAppUrl(event.url)) {
+    if (!isAllowedWindowUrl(event.url)) {
       event.preventDefault();
     }
   });
@@ -263,6 +352,7 @@ function createWindow({ id, file = '', bounds, url = '' }) {
   }
   const windowBounds = bounds ?? saved?.bounds ?? defaultBounds();
 
+  logStartup('create-window', id);
   const win = new BrowserWindow({
     ...windowBounds,
     minWidth: 640,
@@ -279,6 +369,7 @@ function createWindow({ id, file = '', bounds, url = '' }) {
       devTools: !app.isPackaged,
     },
   });
+  logStartup('window-created', id);
 
   windows.set(id, win);
   win.setMenu(null);
@@ -300,13 +391,37 @@ function createWindow({ id, file = '', bounds, url = '' }) {
     }
   });
 
-  win.once('ready-to-show', () => {
+  let shown = false;
+  const revealWindow = (reason) => {
+    if (shown || win.isDestroyed()) {
+      return;
+    }
+    shown = true;
     if (saved?.maximized) {
       win.maximize();
     }
     win.show();
     win.moveTop();
     win.focus();
+    logStartup('window-shown', `${id} ${reason}`);
+  };
+  const waitForFirstPaint = serverReady;
+  win.webContents.on('dom-ready', () => {
+    logStartup('dom-ready', `${id} ${pageKind(win.webContents.getURL())}`);
+  });
+  win.webContents.on('did-finish-load', () => {
+    logStartup('did-finish-load', `${id} ${pageKind(win.webContents.getURL())}`);
+  });
+  win.webContents.on('did-fail-load', (_event, code, description, _url, isMainFrame) => {
+    if (isMainFrame && code !== -3) {
+      logStartup('load-failed', `${id} ${code} ${description}`);
+    }
+  });
+  win.once('ready-to-show', () => {
+    logStartup('ready-to-show', id);
+    if (waitForFirstPaint) {
+      revealWindow('ready-to-show');
+    }
   });
 
   for (const eventName of ['resize', 'move', 'maximize', 'unmaximize']) {
@@ -315,21 +430,23 @@ function createWindow({ id, file = '', bounds, url = '' }) {
 
   win.on('closed', () => {
     windows.delete(id);
+    pendingWindowLoads.delete(id);
     if (!quitting) {
       winState.windows = winState.windows.filter((entry) => entry.id !== id);
       saveWindowStateNow();
     }
   });
 
-  const target = localWindowUrl(id, file, url);
-  win.loadURL(target).catch((error) => {
-    if (!quitting) {
-      dialog.showErrorBox(
-        text('Cannot open klogg', '无法打开 klogg'),
-        `${target}\n${error.message}`,
-      );
-    }
-  });
+  if (!waitForFirstPaint) {
+    pendingWindowLoads.set(id, { file, url });
+    // Do not wait for a first renderer paint to show the window: a cold GPU or
+    // renderer can take seconds, while the themed background is instantly ready.
+    revealWindow('immediate');
+    logStartup('load-boot', id);
+    win.loadFile(bootPagePath).catch(() => {});
+  } else {
+    loadWindowTarget(win, id, localWindowUrl(id, file, url));
+  }
 
   return win;
 }
@@ -532,9 +649,11 @@ async function startServer() {
         tempDir: settings.tempDir,
       };
 
+  logStartup('server-start', settings.serverMode ? 'server' : 'local');
   serverUrl = await serverManager.start(options);
   localBase = localServerUrl(serverUrl);
   serverReady = true;
+  logStartup('server-ready', localBase);
 }
 
 async function restartServer() {
@@ -550,8 +669,9 @@ async function restartServer() {
     saveDesktopSettings(settingsPath, settings);
     await serverManager.stop();
     await startServer();
+    const deferredIds = loadDeferredWindowTargets();
     for (const [id, win] of windows) {
-      if (!win.isDestroyed()) {
+      if (!win.isDestroyed() && !deferredIds.has(id)) {
         await win.loadURL(
           buildWindowUrl(localBase, {
             windowId: id,
@@ -574,6 +694,7 @@ async function restartServer() {
 }
 
 async function startApplication() {
+  logStartup('start-application');
   Menu.setApplicationMenu(null);
   settingsPath = path.join(app.getPath('userData'), 'desktop-settings.json');
   windowsPath = path.join(app.getPath('userData'), 'windows.json');
@@ -599,6 +720,7 @@ async function startApplication() {
     if (quitting || restarting) {
       return;
     }
+    console.error('klogg server stopped', { code, signal, detail });
     dialog.showErrorBox(
       text('klogg server stopped', 'klogg 服务器已停止'),
       `${code ?? ''} ${signal ?? ''}\n${detail ?? ''}`,
@@ -606,26 +728,35 @@ async function startApplication() {
     app.quit();
   });
 
-  await startServer();
-  createTray();
-
-  const files = fileArguments(process.argv, { appPath: app.getAppPath() });
-  if (files.length > 0) {
-    pendingFiles.push(...files);
-  }
+  const startupFiles = [
+    ...pendingFiles.splice(0),
+    ...fileArguments(process.argv, { appPath: app.getAppPath() }),
+  ];
+  const serverStartup = startServer();
 
   if (winState.windows.length === 0) {
     const id = nextWindowId(winState);
-    const file = pendingFiles.shift() ?? '';
+    const file = startupFiles.shift() ?? '';
     createWindow({ id, file });
   } else {
     for (const entry of winState.windows) {
       createWindow({ id: entry.id, bounds: entry.bounds });
     }
-    for (const file of pendingFiles.splice(0)) {
+    for (const file of startupFiles) {
       const id = nextWindowId(winState);
       createWindow({ id, file });
     }
+  }
+
+  await serverStartup;
+  logStartup('server-start-returned');
+  createTray();
+  logStartup('tray-created');
+  loadDeferredWindowTargets();
+  logStartup('deferred-windows-loaded');
+  for (const file of pendingFiles.splice(0)) {
+    const id = nextWindowId(winState);
+    createWindow({ id, file });
   }
 }
 
@@ -633,7 +764,11 @@ if (gotSingleInstanceLock) {
   app.on('second-instance', (_event, argv) => {
     const files = fileArguments(argv, { appPath: app.getAppPath() });
     if (!serverReady) {
-      pendingFiles.push(...files);
+      if (files.length > 0) {
+        pendingFiles.push(...files);
+      } else if (windows.size > 0) {
+        focusFirstWindow();
+      }
       return;
     }
     if (files.length > 0) {
@@ -647,6 +782,7 @@ if (gotSingleInstanceLock) {
   });
 
   app.whenReady().then(async () => {
+    logStartup('app-ready');
     nativeTheme.on('updated', () => {
       const color = windowBackgroundColor();
       for (const win of windows.values()) {
@@ -659,6 +795,10 @@ if (gotSingleInstanceLock) {
     try {
       await startApplication();
     } catch (error) {
+      if (quitting) {
+        return;
+      }
+      console.error('cannot start klogg', error);
       dialog.showErrorBox(
         text('Cannot start klogg', '无法启动 klogg'),
         error instanceof Error ? error.message : String(error),

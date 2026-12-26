@@ -2,6 +2,7 @@ set(
   KLOGG_LOGDATA_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/include/abstractlogdata.h
   ${CMAKE_CURRENT_SOURCE_DIR}/include/compressedlinestorage.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/include/compositelogdata.h
   ${CMAKE_CURRENT_SOURCE_DIR}/include/encoding.h
   ${CMAKE_CURRENT_SOURCE_DIR}/include/encodingdetector.h
   ${CMAKE_CURRENT_SOURCE_DIR}/include/linepositionarray.h
@@ -17,6 +18,7 @@ set(
   ${CMAKE_CURRENT_SOURCE_DIR}/include/readablesize.h
   ${CMAKE_CURRENT_SOURCE_DIR}/src/abstractlogdata.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/compressedlinestorage.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/compositelogdata.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/encoding.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/encodingdetector.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/logdata.cpp

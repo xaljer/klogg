@@ -62,7 +62,7 @@
 #include "synchronization.h"
 
 // Usual constructor: just copy the data, the search is started by runSearch()
-LogFilteredData::LogFilteredData( const LogData* logData, PostTarget postTarget,
+LogFilteredData::LogFilteredData( const LogLineSource* logData, PostTarget postTarget,
                                   EngineErrorHandler errorHandler,
                                   std::shared_ptr<EngineOptionsHolder> optionsHolder )
     : AbstractLogData()

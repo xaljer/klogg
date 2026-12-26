@@ -18,6 +18,7 @@
     ServerEvent,
   } from '../lib/types';
   import { t } from '../lib/i18n';
+  import { resolveOrigin } from '../lib/composite';
   import { describeError, noticeSnapshot, notify } from '../lib/notice';
   import { toHtmlColor } from '../lib/highlighters';
   import type { IconName } from '../ui/icons';
@@ -90,11 +91,13 @@
 
   export let api: ApiClient;
   export let path = '';
+  export let compositePaths: string[] | null = null;
   // Only the visible pane paints and polls: a hidden tab keeps its file and its
   // search state, but stops asking the server for frames it cannot show.
   export let active = true;
   export let restoreState: Record<string, any> | null = null;
   export let initialView: ViewHandoffState | null = null;
+  export let restoreFingerprints: string[] | null = null;
   export let defaultWrap = false;
   export let defaultFollow = false;
   export let theme: ThemeDefinition;
@@ -173,6 +176,7 @@
   // Set when an URL download is a multi-file archive: the pane shows the
   // extracted entries until the user picks one.
   let archiveFiles: ArchiveEntry[] | null = null;
+  let compositeStale = false;
   let totalLines = 0;
   let firstLine = 0;
   let currentLine: number | null = null;
@@ -309,6 +313,7 @@
     | null = null;
 
   $: fileId = fileInfo?.fileId ?? null;
+  $: isComposite = fileInfo?.composite === true;
   let lastPollInterval = filePollIntervalMs;
   $: if (lastPollInterval !== filePollIntervalMs) {
     lastPollInterval = filePollIntervalMs;
@@ -351,6 +356,15 @@
     follow = false;
     currentLine = line;
     firstLine = target;
+  }
+
+  function jumpToSegmentStart(line: number) {
+    if (!fileInfo?.composite || line < 0 || line >= totalLines) {
+      return;
+    }
+    follow = false;
+    currentLine = line;
+    firstLine = clampFirst(line, totalLines, rows);
   }
 
   /**
@@ -494,6 +508,23 @@
     if (!fileInfo || busy || fileInfo.path.includes('://')) {
       return;
     }
+    if (fileInfo.composite) {
+      const id = fileInfo.fileId;
+      try {
+        const status = await api.compositeStale(id);
+        if (fileInfo?.fileId === id) {
+          // Once stale, stay stale until an explicit reload even if the disk
+          // happens to change back to the old size/mtime.
+          if (status.stale) {
+            compositeStale = true;
+          }
+        }
+      } catch {
+        // A closed or replaced snapshot can race the poll; the next open
+        // re-arms polling with its own id.
+      }
+      return;
+    }
     try {
       const stat = await api.fileStat(fileInfo.fileId);
       if (stat.sizeBytes !== fileInfo.sizeBytes) {
@@ -567,7 +598,7 @@
   }
 
   async function toggleRecorder(): Promise<void> {
-    if (!fileInfo || recorderBusy) {
+    if (!fileInfo || recorderBusy || fileInfo.composite) {
       return;
     }
     if (recorderProcessId !== null) {
@@ -596,7 +627,7 @@
   }
 
   async function startRecorderCommand(command: RecorderCommand): Promise<void> {
-    if (!fileInfo || recorderBusy || fileInfo.path.includes('://')) {
+    if (!fileInfo || recorderBusy || fileInfo.path.includes('://') || fileInfo.composite) {
       return;
     }
     recorderBusy = true;
@@ -616,7 +647,7 @@
 
   export async function startRecorderByName(name: string): Promise<void> {
     const command = recorderCommands.find((item) => item.name === name);
-    if (!command || !fileInfo || recorderRunning || recorderBusy) {
+    if (!command || !fileInfo || recorderRunning || recorderBusy || fileInfo.composite) {
       return;
     }
     dispatch('bindRecorder', { path: fileInfo.path, name });
@@ -624,7 +655,7 @@
   }
 
   function changeRecorderBinding(name: string): void {
-    if (fileInfo) {
+    if (fileInfo && !fileInfo.composite) {
       dispatch('bindRecorder', { path: fileInfo.path, name });
     }
   }
@@ -647,7 +678,7 @@
   }
 
   function handleRecorderAction(detail: { x: number; y: number; menu: boolean }): void {
-    if (!fileInfo || fileInfo.path.includes('://') || recorderBusy) {
+    if (!fileInfo || fileInfo.path.includes('://') || recorderBusy || fileInfo.composite) {
       return;
     }
     if (recorderRunning) {
@@ -683,6 +714,7 @@
     const id = fileInfo.fileId;
     retireSearch(searchId);
     fileInfo = null;
+    compositeStale = false;
     totalLines = 0;
     currentLine = null;
     searchId = null;
@@ -794,8 +826,13 @@
   }
 
   export function getState(): Record<string, unknown> {
+    const currentOrigin = fileInfo?.composite
+      ? resolveOrigin(fileInfo.segments, currentLine ?? firstLine)
+      : null;
     return {
       path: fileInfo?.path ?? path,
+      currentSegmentPath: currentOrigin?.segment.path ?? fileInfo?.path ?? path,
+      currentSegmentIndex: currentOrigin?.index ?? 0,
       fileId,
       totalLines,
       firstLine,
@@ -805,6 +842,9 @@
       wrap,
       sizeBytes: fileInfo?.sizeBytes ?? 0,
       encoding: fileInfo?.encoding.name ?? '',
+      composite: fileInfo?.composite === true,
+      compositeStale,
+      segmentCount: fileInfo?.segments?.length ?? 0,
       visibility,
       searchId,
       searchRunning,
@@ -836,7 +876,7 @@
     if (has('wrap')) {
       wrap = !!state.wrap;
     }
-    if (has('follow')) {
+    if (has('follow') && !fileInfo?.composite) {
       follow = !!state.follow;
     }
     if (has('firstLine')) {
@@ -879,7 +919,7 @@
     if (searchContextMode !== 'none' && searchContextCount === 0) {
       searchContextCount = 1;
     }
-    if (has('liveSearch')) {
+    if (has('liveSearch') && !fileInfo?.composite) {
       liveSearch = !!state.liveSearch;
     }
     if (Array.isArray(state.chips)) {
@@ -956,11 +996,18 @@
     }
   }
 
-  async function openFile(targetPath: string): Promise<void> {
+  async function openFile(
+    targetPath: string,
+    preopened: FileInfo | null = null,
+    adoptOpened = false,
+  ): Promise<void> {
     const trimmed = targetPath.trim();
     if (!trimmed || busy) {
       return;
     }
+    const restoringComposite =
+      Boolean(compositePaths?.length) &&
+      Boolean(restoreState || initialView || restoreFingerprints?.length);
     busy = true;
     openFailed = false;
     statusMessage = $t('crawler.opening');
@@ -970,10 +1017,16 @@
 
     try {
       await loadEncodings();
-      await closeCurrentFile();
-      const opened = isHttpUrl(trimmed)
-        ? await api.openUrl(trimmed)
-        : await api.openFile(trimmed, false, defaultEncoding || undefined);
+      if (!adoptOpened) {
+        await closeCurrentFile();
+      }
+      const opened =
+        preopened ??
+        (isHttpUrl(trimmed)
+          ? await api.openUrl(trimmed)
+          : compositePaths?.length
+            ? await api.openComposite(compositePaths)
+            : await api.openFile(trimmed, false, defaultEncoding || undefined));
       if ('archive' in opened) {
         if (closed) {
           return;
@@ -989,11 +1042,34 @@
         await api.closeFile(opened.fileId).catch(() => {});
         return;
       }
+      let restoreVerified = true;
+      if (info.composite && (restoreState || initialView || restoreFingerprints?.length)) {
+        const expected = restoreFingerprints;
+        const current = info.segments?.map((segment) => segment.fingerprint ?? '') ?? [];
+        restoreVerified =
+          expected !== null &&
+          expected.length === current.length &&
+          expected.every(
+            (fingerprint, index) => fingerprint === current[index] && current[index] !== '',
+          );
+        if (!restoreVerified) {
+          notify.warning('composite.restoreInvalid');
+        }
+      }
+      if (!restoreVerified) {
+        restoreState = null;
+        initialView = null;
+        restoreFingerprints = null;
+      }
       fileInfo = info;
+      compositeStale = info.compositeStale === true;
+      if (info.composite) {
+        liveSearch = false;
+      }
       totalLines = info.totalLines;
       firstLine = 0;
       currentLine = null;
-      follow = defaultFollow;
+      follow = info.composite ? false : defaultFollow;
       wrap = defaultWrap;
       marks = new Set();
       highlightedWord = '';
@@ -1022,19 +1098,24 @@
       reloadProjection(false);
       statusMessage = '';
 
-      api.watchFile(info.fileId, true).catch(() => {});
+      if (!info.composite) {
+        api.watchFile(info.fileId, true).catch(() => {});
+      }
       await refreshMarks(false);
       startStatPolling();
       openingFileId = null;
       indexingProgress = null;
       stopRequested = false;
-      if (restoreState) {
-        await applyRestoreState(restoreState);
+      if (restoreState && restoreVerified) {
+        const stateToRestore = restoreState;
+        restoreState = null;
+        await applyRestoreState(stateToRestore);
       }
-      if (initialView) {
+      if (initialView && restoreVerified) {
         applyInitialView(initialView);
         initialView = null;
       }
+      restoreFingerprints = null;
       if (follow) {
         scrollToBottom();
       }
@@ -1051,7 +1132,9 @@
       stopRequested = false;
       openFailed = true;
       statusMessage = '';
-      notify.error('crawler.openFailed', { reason: describeError(error) });
+      notify.error(restoringComposite ? 'composite.restoreUnavailable' : 'crawler.openFailed', {
+        reason: describeError(error),
+      });
     } finally {
       busy = false;
     }
@@ -1077,6 +1160,10 @@
 
   async function reloadFile(): Promise<void> {
     if (!fileInfo || busy) {
+      return;
+    }
+    if (fileInfo.composite) {
+      await reloadComposite();
       return;
     }
     const previousLines = totalLines;
@@ -1107,6 +1194,34 @@
     }
   }
 
+  async function reloadComposite(): Promise<void> {
+    if (!fileInfo || busy) {
+      return;
+    }
+    busy = true;
+    statusMessage = $t('composite.reloading');
+    try {
+      // The core builds and indexes a complete replacement before dropping
+      // the old snapshot, so a failed reload keeps the previous view visible.
+      // The returned id is already the only open one.
+      const info = await api.reloadComposite(fileInfo.fileId);
+      busy = false;
+      await openFile(info.path, info, true);
+      if (fileInfo?.composite) {
+        statusMessage = $t('composite.reloaded', {
+          count: info.segments?.length ?? 0,
+          lines: info.totalLines.toLocaleString(),
+        });
+      }
+    } catch (error) {
+      busy = false;
+      statusMessage = '';
+      notify.error('crawler.reloadFailed', { reason: describeError(error) });
+    } finally {
+      busy = false;
+    }
+  }
+
   async function loadEncodings(): Promise<void> {
     if (encodings.length > 0) {
       return;
@@ -1120,7 +1235,7 @@
   }
 
   async function changeEncoding(encoding: string): Promise<void> {
-    if (!fileInfo || busy || encoding === fileInfo.encoding.name) {
+    if (!fileInfo || busy || fileInfo.composite || encoding === fileInfo.encoding.name) {
       return;
     }
     busy = true;
@@ -1412,6 +1527,9 @@
       }
       searchProgress = result.progress;
       searchTotal = result.totalMatches;
+      if (result.compositeStale) {
+        compositeStale = true;
+      }
       searchRunning = result.progress < 1;
       if (result.progress >= 1) {
         stopSearchPolling();
@@ -1470,6 +1588,9 @@
         }
         searchProgress = result.progress;
         searchTotal = result.totalMatches;
+        if (result.compositeStale) {
+          compositeStale = true;
+        }
         if (result.progress >= 1) {
           searchRunning = false;
           stopSearchPolling();
@@ -1571,7 +1692,7 @@
   }
 
   function setLiveSearch(enabled: boolean): void {
-    liveSearch = enabled;
+    liveSearch = enabled && !fileInfo?.composite;
   }
 
   // A growing log fires file.changed repeatedly; collapse the bursts into one
@@ -3147,6 +3268,7 @@
     on:followChange={(event) => toggleFollow(event.detail)}
     on:wrapChange={(event) => (wrap = event.detail)}
     on:goToLine={(event) => jumpToLine(event.detail)}
+    on:segmentSelect={(event) => jumpToSegmentStart(event.detail)}
     on:nextMark={nextMark}
     on:prevMark={prevMark}
     on:closeFile={() => dispatch('requestClose')}
@@ -3160,6 +3282,15 @@
       firstLine = 0;
     }}
   />
+
+  {#if isComposite && compositeStale}
+    <div class="composite-stale-bar" role="status">
+      <span>{$t('composite.stale')}</span>
+      <button class="primary" on:click={() => void reloadFile()} disabled={busy}>
+        {$t('composite.reload')}
+      </button>
+    </div>
+  {/if}
 
   <div class="workspace" bind:this={workspaceEl}>
     <div class="main-pane" style={`flex:0 0 ${splitBasis(mainPercent)}`}>
@@ -3201,6 +3332,7 @@
             {lineHeight}
             showLineNumbers={showMainLineNumbers}
             maxLineLength={fileInfo?.maxLineLength ?? 0}
+            segments={isComposite ? fileInfo?.segments ?? null : null}
             {frameRevision}
             {ansiProcessing}
             {currentLine}
@@ -3282,6 +3414,7 @@
         progress={searchProgress}
         totalMatches={searchTotal}
         disabled={!fileInfo}
+        liveDisabled={fileInfo?.composite === true}
         history={searchHistory}
         on:historyRefresh={refreshSearchHistory}
         {chipMode}
@@ -3320,6 +3453,7 @@
           searchFromLine={searchFromLine}
           searchToLine={searchToLine}
           fileTotalLines={totalLines}
+          segments={isComposite ? fileInfo?.segments ?? null : null}
           projectionRevision={projectionRevision}
           displayLimit={searchMaxResults}
           {wrap}

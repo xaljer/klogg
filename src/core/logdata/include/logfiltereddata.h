@@ -57,7 +57,7 @@
 #include "synchronization.h"
 #include "throttler.h"
 
-class LogData;
+class LogLineSource;
 
 // A list of matches found in a LogData, it stores all the matching lines,
 // which can be accessed using the AbstractLogData interface, together with
@@ -67,7 +67,7 @@ class LogData;
 class LogFilteredData : public AbstractLogData {
 public:
     // Constructor used by LogData
-    LogFilteredData( const LogData* logData, PostTarget postTarget,
+    LogFilteredData( const LogLineSource* logData, PostTarget postTarget,
                      EngineErrorHandler errorHandler,
                      std::shared_ptr<EngineOptionsHolder> optionsHolder = {} );
     ~LogFilteredData() override;
@@ -321,7 +321,7 @@ private:
 
     SearchOutputArray activeSearchOutputArray_ = SearchOutputArray::Matches;
 
-    const LogData* sourceLogData_;
+    const LogLineSource* sourceLogData_;
     PostTarget postTarget_;
     std::shared_ptr<EngineOptionsHolder> optionsHolder_;
 

@@ -60,6 +60,20 @@ struct FilteredSample {
     uint8_t flags = 0;
 };
 
+struct FileSegmentInfo {
+    std::string path;
+    int64_t size_bytes = 0;
+    LinesCount first_line = 0_lcount;
+    LinesCount total_lines = 0_lcount;
+    LineLength max_line_length = 0_length;
+    EncodingInfo encoding;
+    int64_t last_modified_ms = 0;
+    // Opaque identity captured when this segment was indexed: size, exact
+    // modification time and sampled head/tail content. Used to validate
+    // restored sessions and detect edits that touch the sampled blocks.
+    std::string fingerprint;
+};
+
 struct FileInfo {
     FileId id;
     std::string path;
@@ -70,6 +84,13 @@ struct FileInfo {
     // Milliseconds since epoch (local time), 0 when the file is missing
     int64_t last_modified_ms;
     bool indexed;
+    // A composite document is a fixed, ordered view over several indexed
+    // files. `path` remains the first segment for older clients.
+    bool composite = false;
+    // Composite results remain usable, but once marked stale this stays true
+    // until a reload replaces the snapshot.
+    bool composite_stale = false;
+    std::vector<FileSegmentInfo> segments;
 };
 
 // Semantics match AnsiProcessing in configuration.h (None / StripOnly / RenderColors)
@@ -120,6 +141,8 @@ struct SearchResult {
     LinesCount total_matches;
     LinesCount processed_lines;
     float progress; // 0.0 - 1.0
+    // Set when the search reads a composite snapshot already known to be stale.
+    bool composite_stale = false;
 };
 
 using FileCallback = std::function<void( Result<FileInfo> )>;

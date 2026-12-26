@@ -130,6 +130,21 @@ std::vector<std::vector<std::string>> parseQuickHighlighterWords( const json& so
 
 json toJson( const api::FileInfo& info )
 {
+    json segments = json::array();
+    for ( const auto& segment : info.segments ) {
+        segments.push_back( {
+            { "path", segment.path },
+            { "sizeBytes", segment.size_bytes },
+            { "firstLine", segment.first_line.get() },
+            { "totalLines", segment.total_lines.get() },
+            { "maxLineLength", segment.max_line_length.get() },
+            { "encoding",
+              { { "name", segment.encoding.name },
+                { "confidence", segment.encoding.confidence } } },
+            { "lastModifiedMs", segment.last_modified_ms },
+            { "fingerprint", segment.fingerprint },
+        } );
+    }
     return {
         { "fileId", info.id },
         { "path", info.path },
@@ -140,6 +155,9 @@ json toJson( const api::FileInfo& info )
           { { "name", info.encoding.name }, { "confidence", info.encoding.confidence } } },
         { "lastModifiedMs", info.last_modified_ms },
         { "indexed", info.indexed },
+        { "composite", info.composite },
+        { "compositeStale", info.composite_stale },
+        { "segments", std::move( segments ) },
     };
 }
 
@@ -171,6 +189,7 @@ json toJson( const api::SearchResult& result )
         { "totalMatches", result.total_matches.get() },
         { "processedLines", result.processed_lines.get() },
         { "progress", result.progress },
+        { "compositeStale", result.composite_stale },
     };
 }
 
@@ -250,6 +269,8 @@ const char* errorCodeName( api::ErrorCode code )
         return "InvalidExtractionId";
     case api::ErrorCode::ExtractionCancelled:
         return "ExtractionCancelled";
+    case api::ErrorCode::InvalidArgument:
+        return "InvalidArgument";
     case api::ErrorCode::InternalError:
         return "InternalError";
     }
@@ -267,6 +288,7 @@ int httpStatus( api::ErrorCode code )
         return 404;
     case api::ErrorCode::InvalidPattern:
     case api::ErrorCode::EncodingError:
+    case api::ErrorCode::InvalidArgument:
         return 400;
     case api::ErrorCode::SearchCancelled:
     case api::ErrorCode::ExtractionCancelled:

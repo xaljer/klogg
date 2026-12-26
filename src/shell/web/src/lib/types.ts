@@ -8,6 +8,22 @@ export interface TabMeta {
   title: string;
   path: string;
   pinned?: boolean;
+  composite?: boolean;
+  segmentCount?: number;
+  /** Ordered segment paths; also the tooltip of a composite tab. */
+  segments?: string[];
+}
+
+export interface FileSegmentInfo {
+  path: string;
+  sizeBytes: number;
+  firstLine: number;
+  totalLines: number;
+  maxLineLength: number;
+  encoding: { name: string; confidence: number };
+  lastModifiedMs: number;
+  /** Opaque snapshot identity reported by the engine for this segment. */
+  fingerprint?: string;
 }
 
 export interface FileInfo {
@@ -19,6 +35,9 @@ export interface FileInfo {
   encoding: { name: string; confidence: number };
   lastModifiedMs: number;
   indexed: boolean;
+  composite?: boolean;
+  compositeStale?: boolean;
+  segments?: FileSegmentInfo[];
 }
 
 export interface ArchiveEntry {
@@ -124,6 +143,7 @@ export interface SearchResult {
   totalMatches: number;
   processedLines: number;
   progress: number;
+  compositeStale?: boolean;
 }
 
 export interface PatternInfo {
@@ -154,6 +174,7 @@ export interface PathStat {
   isRegularFile: boolean;
   isDirectory: boolean;
   sizeBytes: number;
+  modifiedMs?: number;
 }
 
 export interface BrowseResult {

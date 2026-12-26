@@ -657,6 +657,7 @@ RpcResponse RpcDispatcher::dispatch( const std::string& method, const std::strin
                     { "isRegularFile", false },
                     { "isDirectory", false },
                     { "sizeBytes", int64_t{ 0 } },
+                    { "modifiedMs", int64_t{ 0 } },
                 } );
             }
             // Anything the platform cannot classify (a denied parent directory,
@@ -668,10 +669,21 @@ RpcResponse RpcDispatcher::dispatch( const std::string& method, const std::strin
 
             const bool regularFile = std::filesystem::is_regular_file( status );
             auto size = int64_t{ 0 };
+            auto modifiedMs = int64_t{ 0 };
             if ( regularFile ) {
                 const auto fileSize = std::filesystem::file_size( path, error );
                 if ( !error ) {
                     size = static_cast<int64_t>( fileSize );
+                }
+                const auto modified = std::filesystem::last_write_time( path, error );
+                if ( !error ) {
+                    const auto systemTime
+                        = std::chrono::time_point_cast<std::chrono::system_clock::duration>(
+                            modified - std::filesystem::file_time_type::clock::now()
+                            + std::chrono::system_clock::now() );
+                    modifiedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                     systemTime.time_since_epoch() )
+                                     .count();
                 }
             }
 
@@ -680,6 +692,7 @@ RpcResponse RpcDispatcher::dispatch( const std::string& method, const std::strin
                 { "isRegularFile", regularFile },
                 { "isDirectory", std::filesystem::is_directory( status ) },
                 { "sizeBytes", size },
+                { "modifiedMs", modifiedMs },
             } );
         }
 
@@ -833,6 +846,34 @@ RpcResponse RpcDispatcher::dispatch( const std::string& method, const std::strin
             return ok( toJson( *result ) );
         }
 
+        if ( method == "file.openComposite" ) {
+            if ( !params.contains( "paths" ) || !params[ "paths" ].is_array() ) {
+                return fail( 400, "InvalidArgument", "paths must be an array" );
+            }
+            const auto& requested = params[ "paths" ];
+            if ( requested.empty() || requested.size() > 64 ) {
+                return fail( 400, "InvalidArgument", "paths must contain 1 to 64 files" );
+            }
+            std::vector<std::string> paths;
+            paths.reserve( requested.size() );
+            for ( const auto& item : requested ) {
+                if ( !item.is_string() ) {
+                    return fail( 400, "InvalidArgument", "every path must be a string" );
+                }
+                const auto path = item.get<std::string>();
+                if ( !pathAllowed( path ) ) {
+                    return fail( 403, "Forbidden", "path is outside the configured root" );
+                }
+                paths.push_back( path );
+            }
+            const auto result = session_.openCompositeSync( paths );
+            if ( !result ) {
+                return fail( result.error() );
+            }
+            registry_.addFile( clientId, result->id );
+            return ok( toJson( *result ) );
+        }
+
         // Clipboard text is log content, not a path: materialise it so the
         // normal open path can display it as a temporary log file.
         if ( method == "file.saveTemp" ) {
@@ -923,6 +964,14 @@ RpcResponse RpcDispatcher::dispatch( const std::string& method, const std::strin
             if ( !info ) {
                 return fail( info.error() );
             }
+            if ( info->composite ) {
+                return ok( {
+                    { "fileId", info->id },
+                    { "sizeBytes", info->size_bytes },
+                    { "totalLines", info->total_lines.get() },
+                    { "lastModifiedMs", info->last_modified_ms },
+                } );
+            }
             std::error_code error;
             const auto size
                 = std::filesystem::file_size( platform::paths::pathFromUtf8( info->path ), error );
@@ -941,6 +990,31 @@ RpcResponse RpcDispatcher::dispatch( const std::string& method, const std::strin
             }
             const auto result = session_.reloadFile( id );
             return result ? ok( toJson( *result ) ) : fail( result.error() );
+        }
+
+        if ( method == "file.reloadComposite" ) {
+            const auto id = fileId( params );
+            if ( !clientId.empty() && !registry_.ownsFile( clientId, id ) ) {
+                return fail( 403, "Forbidden", "file was not opened by this client" );
+            }
+            // The core builds the replacement, reuses unchanged segment
+            // snapshots and swaps the FileEntry before the old id expires.
+            const auto reopened = session_.reloadCompositeSync( id );
+            if ( !reopened ) {
+                return fail( reopened.error() );
+            }
+            registry_.addFile( clientId, reopened->id );
+            registry_.removeFile( clientId, id );
+            return ok( toJson( *reopened ) );
+        }
+
+        if ( method == "file.compositeStale" ) {
+            const auto id = fileId( params );
+            if ( !clientId.empty() && !registry_.ownsFile( clientId, id ) ) {
+                return fail( 403, "Forbidden", "file was not opened by this client" );
+            }
+            const auto result = session_.compositeIsStale( id );
+            return result ? ok( { { "stale", *result } } ) : fail( result.error() );
         }
 
         if ( method == "file.interruptLoading" ) {

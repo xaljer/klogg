@@ -50,6 +50,7 @@ X-Klogg-Client-Id: c1
 | `FileNotOpen` / `InvalidFileId` / `InvalidSearchId` / `InvalidExtractionId` | 404 | 句柄无效或已关闭 |
 | `InvalidPattern` | 400 | 正则/布尔表达式不合法 |
 | `EncodingError` | 400 | 未知编码 |
+| `InvalidArgument` | 400 | 请求参数不合法（如重复/超量分段、对复合快照调用单文件操作） |
 | `SearchCancelled` / `ExtractionCancelled` | 409 | 操作已被取消 |
 | `InternalError` | 500 | 引擎内部错误 |
 | `Unauthorized`（server 层） | 401 | token 缺失/错误 |
@@ -175,6 +176,27 @@ data: {"event":"search.progress","seq":42,"originClientId":"c1","payload":{"sear
   由 Core 的引用计数合并。只有打开过该文件的客户端可以调用
   `file.close` / `file.reload` / `file.interruptLoading` / `file.watch` /
   `file.checkChanges` / `file.setEncoding`，其他客户端返回 **403 Forbidden**。
+- `file.openComposite` 按请求数组的顺序打开一个只读复合文档，最多 64 个本地普通文件。
+  每个路径都受 `--root` 约束，重复路径在索引前拒绝；任一段打开失败时不留下半个文档。
+  它不写临时文件，各段分别索引并保留自己的编码。返回的 `fileId` 共用现有的读取、搜索、
+  上下文、标记和渲染入口；全局行号连续，分段起点见 `FileInfo.segments[].firstLine`。
+  该句柄的 `file.close` / `file.reloadComposite` / `file.compositeStale` 同样受创建者
+  所有权约束。复合文档是打开时的快照：`file.watch`、`file.checkChanges`、
+  `file.setEncoding`、`file.reload` 对它不适用（显式返回错误或空操作），也不能用
+  `search.extend` 期待源文件追加自动进入快照。
+- `file.reloadComposite` 的构建、原子切换和旧快照释放都在 Core/Session 内完成，返回**新的
+  `fileId`**；失败时旧文档和旧搜索结果仍可继续查看。客户端必须切换到新 id，旧 id 及其
+  `searchId` 立即失效，不需要也不能再对旧 id 调用 `file.close`。尚未变化的段（精确元数据与
+  内容指纹相同）复用原索引快照，只重建变化段，避免整份文档重载时的瞬时内存翻倍。
+- `FileInfo.segments[].fingerprint` 是打开快照时生成的稳定不透明指纹，包含大小、原始
+  modification time（高于毫秒精度）以及首尾各 64 KiB 的内容摘要。`file.compositeStale`
+  用同一算法重新读取并比较各段，因此触碰首尾采样区、同大小且恢复 mtime 的覆盖也能识别；
+  它是快速一致性指纹而非全文件散列，不触碰采样区的同大小中段修改仍可能漏检。该检查不会重新索引。
+  一旦判定过期，`FileInfo.compositeStale` 保持为 `true` 直到显式重载；直接调用
+  `search.run` 的客户端无需先轮询，`search.progress` 返回的 `SearchResult.compositeStale`
+  会标明结果基于旧快照。UI 轮询发现过期后显示显式“重新载入”，不静默替换快照。
+- 搜索直接消费各段在索引时切好的原生 raw block，保留原始 CRLF 字节和段自己的解码器；
+  `\r$` 等表达式在单文件与复合文档中结果一致，不走“显示文本 → UTF-8 → 再切行”。
 - 搜索的 `search.cancel` / `search.interrupt` / `search.extend` / `search.setVisibility` / `search.setContext` 仅**创建者**
   可调用；读方法（`search.progress` / `matches` / `filtered*`）对所有客户端开放，
   这是 AI 观察人的搜索的基础。
@@ -189,7 +211,8 @@ data: {"event":"search.progress","seq":42,"originClientId":"c1","payload":{"sear
 - `file.stat` 只读文件系统大小，不触发索引。Web 端在原生 watch 不可用时轮询它，
   发现大小变化后调用 `file.checkChanges`：引擎只做 stat + 增量检查（追加只触发
   `PartialReindex`），完成后以 `file.reindexed` 回报新几何；不要用 `file.reload`
-  充当跟随兜底。
+  充当跟随兜底。复合文档的 `file.stat` 返回缓存快照的总大小/总行数，不跟随某个源文件；
+  它的变化探测和重载分别走 `file.compositeStale` 与 `file.reloadComposite`。
 - `fs.list` 只列目录、不读文件内容；配置 `--root` 时越界返回 403。浏览器原生文件选择框
   只把**客户端文件字节**交给网页，拿不到服务器路径，所以"浏览服务器文件"用 `fs.list`；
   上传本地文件是另一个独立能力（未实现）。
@@ -204,6 +227,7 @@ data: {"event":"search.progress","seq":42,"originClientId":"c1","payload":{"sear
 | `session.disconnect` | 释放客户端资源（传输层实现） | MVP |
 | `options.get` / `options.set` | `updateOptions` | later |
 | `file.open` | `openFileSync` | MVP |
+| `file.openComposite` | `openCompositeSync`（有序只读快照，不写临时文件） | MVP |
 | `file.openUrl` | server HTTP 下载后 `openFileSync`（当前仅 http） | MVP |
 | `file.close` | `closeFile` | MVP |
 | `file.info` | `fileInfo` | MVP |
@@ -211,6 +235,8 @@ data: {"event":"search.progress","seq":42,"originClientId":"c1","payload":{"sear
 | `fs.list` | server 目录浏览（打开文件对话框） | MVP |
 | `file.list` | `openFiles` | MVP |
 | `file.reload` | `reloadFile` | MVP |
+| `file.reloadComposite` | Core 重建变化段、复用未变段并原子替换快照，返回新 `fileId` | MVP |
+| `file.compositeStale` | `compositeIsStale`（校验精确元数据与首尾摘要，不触发索引） | MVP |
 | `file.interruptLoading` | `interruptLoading` | MVP |
 | `file.watch` | `watchFile` | MVP |
 | `file.checkChanges` | `checkFileChanges`（廉价变更探测，不等待重索引） | MVP |
@@ -304,8 +330,35 @@ P1 实际发出：核心事件 + `client.hello` + `stream.reset`。`client.joine
 { "fileId": 1, "path": "C:/logs/app.log", "sizeBytes": 123456,
   "totalLines": 12000, "maxLineLength": 2048,
   "encoding": { "name": "UTF-8", "confidence": 0.98 },
-  "lastModifiedMs": 1758900000000, "indexed": true }
+  "lastModifiedMs": 1758900000000, "indexed": true,
+  "composite": false, "compositeStale": false, "segments": [] }
 ```
+
+普通文件始终有 `"composite": false` 与空 `segments`。复合文档的 `path` 兼容地保留第一段
+的路径、`encoding.name` 为 `"Mixed"`，真实来源在有序的 `segments` 中：
+
+```json
+{ "fileId": 7, "path": "C:/logs/app.log.2", "sizeBytes": 260,
+  "totalLines": 5, "maxLineLength": 42,
+  "encoding": { "name": "Mixed", "confidence": 0.0 },
+  "lastModifiedMs": 1758900000000, "indexed": true, "composite": true, "compositeStale": false,
+  "segments": [
+    { "path": "C:/logs/app.log.2", "sizeBytes": 120, "firstLine": 0, "totalLines": 2,
+      "maxLineLength": 40, "encoding": { "name": "UTF-8", "confidence": 1.0 },
+      "lastModifiedMs": 1758890000000, "fingerprint": "v1-78-18d3c2a0f3-9f03b2c1d4e5f607" },
+    { "path": "C:/logs/app.log.1", "sizeBytes": 100, "firstLine": 2, "totalLines": 2,
+      "maxLineLength": 42, "encoding": { "name": "UTF-16LE", "confidence": 1.0 },
+      "lastModifiedMs": 1758895000000, "fingerprint": "v1-64-18d3c2a0f3-a18c5e7712345678" },
+    { "path": "C:/logs/app.log", "sizeBytes": 40, "firstLine": 4, "totalLines": 1,
+      "maxLineLength": 18, "encoding": { "name": "UTF-8", "confidence": 1.0 },
+      "lastModifiedMs": 1758900000000, "fingerprint": "v1-40-18d3c2a0f3-77ee19b3c2d4e5f6" }
+  ] }
+```
+
+`segments[].firstLine` 与 `totalLines` 都是 0-based 行计数。来源解析：
+`globalLine = segment.firstLine + localLine`；不插入任何分隔行，所以总行数恰为各段之和。
+上下文行可以跨段；版本 1 每段只使用自动检测的编码，不支持文档级强制编码或自动跟随。
+复制/保存只输出日志文本，分段边界和标签由 Web 壳叠加为纯视图装饰。
 
 ### LineData / AnsiSegment
 
@@ -339,8 +392,11 @@ P1 实际发出：核心事件 + `client.hello` + `stream.reset`。`client.joine
 搜索结果缓存 key，可用 `search.setContext` 原地调整，不需要重新扫描或换 `searchId`。
 
 ```json
-{ "searchId": 7, "totalMatches": 1200, "processedLines": 50000, "progress": 0.42 }
+{ "searchId": 7, "totalMatches": 1200, "processedLines": 50000, "progress": 0.42,
+  "compositeStale": false }
 ```
+
+`compositeStale` 只在搜索基于已标记过期的复合快照时为 `true`；单文件搜索恒为 `false`。
 
 ### render.viewport
 
@@ -443,13 +499,16 @@ P1 实际发出：核心事件 + `client.hello` + `stream.reset`。`client.joine
 | `session.connect` | `{name?, role?}` | `{clientId, apiVersion, serverVersion, capabilities, role}` |
 | `session.disconnect` | `{}`（用请求头里的客户端 id） | `{}`：释放该客户端的文件引用与搜索并注销 |
 | `file.open` | `{path, encoding?, allowMissing?}` | `FileInfo` |
+| `file.openComposite` | `{paths: string[]}`（有序，1–64 个） | `FileInfo`（`composite: true`, `segments[]`） |
 | `file.openUrl` | `{url}` | `FileInfo`（下载到服务器临时目录：`--temp-dir` 或 `files/temp_directory`，默认系统临时目录；当前仅支持 http://） |
 | `file.close` | `{fileId}` | `{}` |
 | `file.info` | `{fileId}` | `FileInfo` |
 | `file.stat` | `{fileId}` | `{fileId, sizeBytes, totalLines, lastModifiedMs}` |
+| `file.compositeStale` | `{fileId}` | `{stale: boolean}` |
 | `fs.list` | `{path?}` | `{path, parent, roots, entries, truncated}` |
 | `file.list` | `{}` | `{files: FileInfo[]}` |
 | `file.reload` | `{fileId}` | `FileInfo` |
+| `file.reloadComposite` | `{fileId}` | `FileInfo`（新 `fileId`；成功后才释放旧 id；UI 无需再 close 旧 id） |
 | `file.interruptLoading` | `{fileId}` | `{}` |
 | `file.watch` | `{fileId, enabled}` | `{}` |
 | `file.checkChanges` | `{fileId}` | `{}` |
@@ -517,6 +576,7 @@ P1 实际发出：核心事件 + `client.hello` + `stream.reset`。`client.joine
 | 请求体 | 1 MiB | `--max-body` |
 | 单次行数 | 10000 | 服务端 clamp |
 | 单次匹配数 | 10000 | 服务端 clamp |
+| 复合文档分段数 | 1–64 | 请求校验（Web 合并入口要求至少 2 段） |
 | SSE 队列 | 1024 条/客户端 | 溢出 `stream.reset` |
 | SSE 并发 | 每个连接占一个 worker，默认池 32 | P4 评估独立线程/回压 |
 | 路径白名单 | 无（本地工具） | `--root`（standalone 推荐） |
@@ -542,6 +602,11 @@ P1 实际发出：核心事件 + `client.hello` + `stream.reset`。`client.joine
 curl -s -X POST http://127.0.0.1:8080/api/file.open \
   -H "Content-Type: application/json" \
   -d '{"path":"C:/logs/app.log"}'
+
+# 按确认的阅读顺序打开复合快照
+curl -s -X POST http://127.0.0.1:8080/api/file.openComposite \
+  -H "Content-Type: application/json" \
+  -d '{"paths":["C:/logs/app.log.2","C:/logs/app.log.1","C:/logs/app.log"]}'
 
 # 跑搜索
 curl -s -X POST http://127.0.0.1:8080/api/search.run \
@@ -570,3 +635,5 @@ curl -s -X POST http://127.0.0.1:8080/api/render.viewport \
 - 协议版本：`apiVersion` 主版本变更才破坏兼容；新增方法/字段为兼容变更。
 - TypeScript 类型：`src/web/src/api/types.ts` 手写，CI 用契约测试校验关键字段；
   后续可由本文生成。
+- 复合文档的实时跟随、rollover 自动重映射和跨段按时间戳归并属于后续阶段；第一版保持
+  打开时快照，过期后只提示并显式重载。

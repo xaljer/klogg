@@ -1651,7 +1651,7 @@ EventVisualizationManager::extractEventsFromFile( const std::string& filename,
 }
 
 std::vector<LogEvent> EventVisualizationManager::extractEventsFromSearchResults(
-    const LogData* logData, const std::vector<LineNumber>& matchingLines,
+    const LogLineSource* logData, const std::vector<LineNumber>& matchingLines,
     const std::vector<EventRule>& rules )
 {
     const LogParsingRule* parsingRule = nullptr;
@@ -1665,7 +1665,7 @@ std::vector<LogEvent> EventVisualizationManager::extractEventsFromSearchResults(
 }
 
 std::vector<LogEvent> EventVisualizationManager::extractEventsFromSearchResults(
-    const LogData* logData, const std::vector<LineNumber>& matchingLines,
+    const LogLineSource* logData, const std::vector<LineNumber>& matchingLines,
     const std::vector<EventRule>& rules, const LogParsingRule* parsingRule )
 {
     std::vector<LogEvent> events;
@@ -2003,7 +2003,7 @@ bool BinaryProtoExporter::exportToFile( const std::string& filename,
 
 EventVisualizationManager::ExportResult EventVisualizationManager::exportToPerfetto(
     const std::string& sourceFileName, const std::vector<EventRule>& rules,
-    const LogData* logData, const std::vector<LineNumber>& matchingLines )
+    const LogLineSource* logData, const std::vector<LineNumber>& matchingLines )
 {
     ExportResult result;
 

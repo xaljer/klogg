@@ -594,6 +594,7 @@ TEST_CASE( "server: fs.stat describes a path without opening it", "[server]" )
     REQUIRE( present.body[ "value" ][ "isRegularFile" ].get<bool>() );
     REQUIRE_FALSE( present.body[ "value" ][ "isDirectory" ].get<bool>() );
     REQUIRE( present.body[ "value" ][ "sizeBytes" ].get<long long>() > 0 );
+    REQUIRE( present.body[ "value" ][ "modifiedMs" ].get<long long>() > 0 );
 
     const auto folder
         = post( *client, "fs.stat", { { "path", ( root / "nested" ).string() } }, clientId );
@@ -607,6 +608,7 @@ TEST_CASE( "server: fs.stat describes a path without opening it", "[server]" )
     REQUIRE( missing.status == 200 );
     REQUIRE_FALSE( missing.body[ "value" ][ "exists" ].get<bool>() );
     REQUIRE_FALSE( missing.body[ "value" ][ "isRegularFile" ].get<bool>() );
+    REQUIRE( missing.body[ "value" ][ "modifiedMs" ] == 0 );
 
     const auto forbidden = post( *client, "fs.stat", { { "path", outside.string() } }, clientId );
     REQUIRE( forbidden.status == 403 );
@@ -928,4 +930,144 @@ TEST_CASE( "server: context rows can be set and replaced without rescanning", "[
                 { { "searchId", searchId }, { "before", 1001 }, { "after", 0 } }, clientId );
     REQUIRE( tooLarge.status == 400 );
     REQUIRE( tooLarge.body[ "error" ][ "code" ] == "InvalidRequest" );
+}
+
+TEST_CASE( "server: composite documents use one RPC surface and reload explicitly",
+           "[server][composite]" )
+{
+    TempDir directory;
+    const auto root = directory.path / "root";
+    std::filesystem::create_directories( root );
+    const auto older = root / "part-002.log";
+    const auto newer = root / "part-001.log";
+    const auto outside = directory.path / "outside.log";
+    {
+        std::ofstream first( older );
+        first << "needle two\njust two\n";
+        // Deliberately pass this second although its name sorts first: the
+        // confirmed request order is what the server must preserve.
+        std::ofstream second( newer );
+        second << "needle one\nmiddle\n";
+        std::ofstream other( outside );
+        other << "needle outside\n";
+    }
+
+    server::ServerOptions options;
+    options.root = root;
+    TestServer testServer( options );
+    auto client = makeClient( testServer.port );
+    const auto clientId = connectClient( *client );
+
+    const auto forbidden = post(
+        *client, "file.openComposite",
+        { { "paths", { pathText( older ), pathText( outside ) } } }, clientId );
+    REQUIRE( forbidden.status == 403 );
+
+    const auto invalid = post( *client, "file.openComposite", { { "paths", json::array() } },
+                               clientId );
+    REQUIRE( invalid.status == 400 );
+    const auto duplicate = post(
+        *client, "file.openComposite",
+        { { "paths", { pathText( older ), pathText( older ) } } }, clientId );
+    REQUIRE( duplicate.status == 400 );
+    REQUIRE( duplicate.body[ "error" ][ "code" ] == "InvalidArgument" );
+
+    const auto opened = post(
+        *client, "file.openComposite",
+        { { "paths", { pathText( older ), pathText( newer ) } } }, clientId );
+    REQUIRE( opened.status == 200 );
+    REQUIRE( opened.body[ "ok" ].get<bool>() );
+    const auto& info = opened.body[ "value" ];
+    const auto fileId = info[ "fileId" ].get<api::FileId>();
+    REQUIRE( info[ "composite" ].get<bool>() );
+    REQUIRE( info[ "totalLines" ] == 4 );
+    REQUIRE( info[ "path" ] == pathText( older ) );
+    REQUIRE( info[ "segments" ].size() == 2 );
+    REQUIRE( info[ "segments" ][ 0 ][ "path" ] == pathText( older ) );
+    REQUIRE( info[ "segments" ][ 0 ][ "firstLine" ] == 0 );
+    REQUIRE( info[ "segments" ][ 0 ][ "totalLines" ] == 2 );
+    REQUIRE( info[ "segments" ][ 0 ][ "lastModifiedMs" ].get<int64_t>() > 0 );
+    REQUIRE( !info[ "segments" ][ 0 ][ "fingerprint" ].get<std::string>().empty() );
+    REQUIRE( !info[ "segments" ][ 1 ][ "fingerprint" ].get<std::string>().empty() );
+    REQUIRE_FALSE( info[ "compositeStale" ].get<bool>() );
+    REQUIRE( info[ "segments" ][ 0 ][ "encoding" ][ "name" ].get<std::string>().size() > 0 );
+    REQUIRE( info[ "segments" ][ 1 ][ "path" ] == pathText( newer ) );
+    REQUIRE( info[ "segments" ][ 1 ][ "firstLine" ] == 2 );
+    REQUIRE( info[ "segments" ][ 1 ][ "totalLines" ] == 2 );
+
+    const auto stat = post( *client, "file.stat", { { "fileId", fileId } }, clientId );
+    REQUIRE( stat.status == 200 );
+    REQUIRE( stat.body[ "value" ][ "totalLines" ] == 4 );
+    REQUIRE( stat.body[ "value" ][ "sizeBytes" ].get<int64_t>()
+             == info[ "sizeBytes" ].get<int64_t>() );
+
+    const auto lines = post( *client, "lines.get",
+                             { { "fileId", fileId }, { "from", 0 }, { "count", 4 } },
+                             clientId );
+    REQUIRE( lines.status == 200 );
+    REQUIRE( lines.body[ "value" ][ "lines" ].size() == 4 );
+    REQUIRE( lines.body[ "value" ][ "lines" ][ 0 ][ "text" ] == "needle two" );
+    REQUIRE( lines.body[ "value" ][ "lines" ][ 1 ][ "text" ] == "just two" );
+    REQUIRE( lines.body[ "value" ][ "lines" ][ 2 ][ "text" ] == "needle one" );
+    REQUIRE( lines.body[ "value" ][ "lines" ][ 3 ][ "text" ] == "middle" );
+
+    const auto search = post(
+        *client, "search.run",
+        { { "fileId", fileId },
+          { "params",
+            { { "pattern", "needle" },
+              { "isRegex", false },
+              { "contextBefore", 1 },
+              { "contextAfter", 1 } } } },
+        clientId );
+    REQUIRE( search.status == 200 );
+    const auto searchId = search.body[ "value" ][ "searchId" ].get<api::SearchId>();
+    waitForSearch( *client, clientId, searchId );
+    const auto matches
+        = post( *client, "search.matches",
+                { { "searchId", searchId }, { "from", 0 }, { "count", 20 } }, clientId );
+    REQUIRE( matches.status == 200 );
+    REQUIRE( matches.body[ "value" ][ "matches" ].size() == 2 );
+    const auto filtered
+        = post( *client, "search.filteredLineCount", { { "searchId", searchId } }, clientId );
+    REQUIRE( filtered.status == 200 );
+    REQUIRE( filtered.body[ "value" ][ "lineCount" ] == 4 );
+
+    const auto fresh
+        = post( *client, "file.compositeStale", { { "fileId", fileId } }, clientId );
+    REQUIRE( fresh.status == 200 );
+    REQUIRE_FALSE( fresh.body[ "value" ][ "stale" ].get<bool>() );
+
+    {
+        std::ofstream append( newer, std::ios::app );
+        append << "a later line\n";
+    }
+    const auto stale
+        = post( *client, "file.compositeStale", { { "fileId", fileId } }, clientId );
+    REQUIRE( stale.status == 200 );
+    REQUIRE( stale.body[ "value" ][ "stale" ].get<bool>() );
+    const auto staleInfo = post( *client, "file.info", { { "fileId", fileId } }, clientId );
+    REQUIRE( staleInfo.status == 200 );
+    REQUIRE( staleInfo.body[ "value" ][ "compositeStale" ].get<bool>() );
+
+    const auto reloaded
+        = post( *client, "file.reloadComposite", { { "fileId", fileId } }, clientId );
+    REQUIRE( reloaded.status == 200 );
+    REQUIRE( reloaded.body[ "value" ][ "totalLines" ] == 5 );
+    REQUIRE( reloaded.body[ "value" ][ "segments" ][ 1 ][ "totalLines" ] == 3 );
+    REQUIRE( reloaded.body[ "value" ][ "segments" ][ 0 ][ "fingerprint" ]
+             == info[ "segments" ][ 0 ][ "fingerprint" ] );
+    REQUIRE( reloaded.body[ "value" ][ "segments" ][ 1 ][ "fingerprint" ]
+             != info[ "segments" ][ 1 ][ "fingerprint" ] );
+    REQUIRE_FALSE( reloaded.body[ "value" ][ "compositeStale" ].get<bool>() );
+    const auto newFileId = reloaded.body[ "value" ][ "fileId" ].get<api::FileId>();
+    REQUIRE( newFileId != fileId );
+    const auto oldInfo = post( *client, "file.info", { { "fileId", fileId } }, clientId );
+    REQUIRE_FALSE( oldInfo.body[ "ok" ].get<bool>() );
+    const auto reloadedFresh
+        = post( *client, "file.compositeStale", { { "fileId", newFileId } }, clientId );
+    REQUIRE( reloadedFresh.status == 200 );
+    REQUIRE_FALSE( reloadedFresh.body[ "value" ][ "stale" ].get<bool>() );
+    const auto closed = post( *client, "file.close", { { "fileId", newFileId } }, clientId );
+    REQUIRE( closed.status == 200 );
 }

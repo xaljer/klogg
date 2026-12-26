@@ -106,7 +106,7 @@ public:
         // Session-owned; destroyed when the reference count reaches zero. The
         // custom deleter posts the deletion back to the executor, so the last
         // reference may drop on any thread.
-        std::shared_ptr<LogData> logData;
+        std::shared_ptr<LogLineSource> logData;
 
         // Guards info / marks / eventLines (+ eventLinesSource): written on
         // the executor, read by the read channel on arbitrary threads. No
@@ -175,6 +175,8 @@ public:
         std::string path;
         std::string encoding;
         std::vector<uint64_t> marks;
+        // Non-empty for a composite document: the confirmed segment order.
+        std::vector<std::string> compositePaths;
     };
 
     // Compilable snapshot of the highlight state the paint path needs: the
@@ -208,6 +210,13 @@ public:
     Result<FileInfo> openFileOnWorker( FileId id, const std::string& path,
                                        const std::optional<std::string>& encoding,
                                        bool allowMissing );
+    Result<FileInfo> openCompositeOnWorker( FileId id,
+                                            const std::vector<std::string>& paths );
+    Result<FileInfo> buildCompositeOnWorker(
+        FileId id, const std::vector<std::string>& paths, const FileInfo* previousInfo,
+        const std::vector<std::shared_ptr<LogData>>* previousChildren );
+    Result<FileInfo> reloadCompositeOnWorker( FileId oldId, FileId newId );
+    Result<bool> isCompositeStaleOnWorker( FileId id ) const;
     Result<FileInfo> openFileAsyncOnWorker( FileId id, const std::string& path,
                                             const std::optional<std::string>& encoding,
                                             FileCallback onDone, bool allowMissing );

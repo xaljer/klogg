@@ -26,6 +26,8 @@
   export let chipMode = false;
   export let chips: SearchChip[] = [];
   export let liveSearch = true;
+  /** Static snapshots can search normally, but cannot refresh on growth. */
+  export let liveDisabled = false;
   export let contextMode: SearchContextMode = 'none';
   export let contextCount = 0;
 
@@ -235,9 +237,9 @@
     >
     <Toggle
       class="toggle live-toggle"
-      label={$t('search.liveTitle')}
+      label={$t(liveDisabled ? 'search.liveUnavailable' : 'search.liveTitle')}
       pressed={liveSearch}
-      {disabled}
+      disabled={disabled || liveDisabled}
       on:change={(event) => dispatch('liveSearchChange', event.detail)}
     >
       <Icon name="refresh" size={13} />

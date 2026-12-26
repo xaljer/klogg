@@ -79,7 +79,7 @@ struct PartialSearchResults {
 
 struct SearchBlockData {
     SearchBlockData() = default;
-    SearchBlockData( LineNumber start, LogData::RawLines blockLines )
+    SearchBlockData( LineNumber start, LogLineSource::RawLines blockLines )
         : chunkStart( start )
         , lines( std::move( blockLines ) )
     {
@@ -92,12 +92,13 @@ struct SearchBlockData {
     SearchBlockData& operator=( SearchBlockData&& ) = default;
 
     LineNumber chunkStart;
-    LogData::RawLines lines;
+    LogLineSource::RawLines lines;
 
     PartialSearchResults searchResults;
 };
 
-PartialSearchResults filterLines( const PatternMatcher& matcher, const LogData::RawLines& rawLines,
+PartialSearchResults filterLines( const PatternMatcher& matcher,
+                                  const LogLineSource::RawLines& rawLines,
                                   LineNumber chunkStart )
 {
     LOG_DEBUG << "Filter lines at " << chunkStart;
@@ -172,7 +173,7 @@ void SearchData::clear()
     newMatches_ = {};
 }
 
-LogFilteredDataWorker::LogFilteredDataWorker( const LogData& sourceLogData,
+LogFilteredDataWorker::LogFilteredDataWorker( const LogLineSource& sourceLogData,
                                               EngineErrorHandler errorHandler,
                                               std::shared_ptr<EngineOptionsHolder> optionsHolder )
     : sourceLogData_( sourceLogData )
@@ -264,7 +265,8 @@ SearchResults LogFilteredDataWorker::getSearchResults() const
 // Operations implementation
 //
 
-SearchOperation::SearchOperation( const LogData& sourceLogData, AtomicFlag& interruptRequested,
+SearchOperation::SearchOperation( const LogLineSource& sourceLogData,
+                                  AtomicFlag& interruptRequested,
                                   const RegularExpressionPattern& regExp, LineNumber startLine,
                                   LineNumber endLine,
                                   std::shared_ptr<EngineOptionsHolder> optionsHolder )
@@ -440,28 +442,30 @@ void SearchOperation::doSearch( SearchData& searchData, LineNumber initialLine )
 
         const auto linesInChunk
             = LinesCount( std::min( nbLinesInChunk.get(), ( endLine - chunkStart ).get() ) );
-        auto lines = sourceLogData_.getLinesRaw( chunkStart, linesInChunk );
-
-        /*LOG_DEBUG << "Sending chunk starting at " << chunkStart << ", " <<
-            lines.second.size()
-                << " lines read.";*/
-        BlockDataType blockData = new SearchBlockData{ chunkStart, std::move( lines ) };
+        auto chunks = sourceLogData_.getLinesRawChunks( chunkStart, linesInChunk );
 
         const auto lineSourceEndTime = high_resolution_clock::now();
         const auto chunkReadTime
             = duration_cast<microseconds>( lineSourceEndTime - lineSourceStartTime );
 
-        /*LOG_DEBUG << "Sent chunk starting at " << chunkStart << ", " <<
-        blockData->lines.second.size()
-                << " lines read in " << static_cast<float>( chunkReadTime.count() )
-        / 1000.f
-                << " ms";*/
-
         chunkStart = chunkStart + nbLinesInChunk;
         fileReadingDuration += chunkReadTime;
 
-        while ( !blockPrefetcher.try_put( blockData ) && !interruptRequested_ ) {
-            std::this_thread::sleep_for( std::chrono::milliseconds( 1 ) );
+        for ( auto& lines : chunks ) {
+            if ( lines.endOfLines.empty() ) {
+                continue;
+            }
+            BlockDataType blockData
+                = new SearchBlockData{ lines.startLine, std::move( lines ) };
+            bool accepted = false;
+            while ( !( accepted = blockPrefetcher.try_put( blockData ) )
+                    && !interruptRequested_ ) {
+                std::this_thread::sleep_for( std::chrono::milliseconds( 1 ) );
+            }
+            if ( !accepted ) {
+                delete blockData;
+                break;
+            }
         }
     }
 

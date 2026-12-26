@@ -31,6 +31,7 @@
   const dispatch = createEventDispatcher<{
     close: void;
     open: string;
+    merge: string[];
     openWithRecorder: { path: string; command: string };
     manageRecorder: void;
     openLocal: void;
@@ -42,6 +43,7 @@
   let roots: { name: string; path: string }[] = [];
   let entries: BrowseEntry[] = [];
   let selected = '';
+  let mergeSelection: string[] = [];
   let filter = '';
   let loading = false;
   let error = '';
@@ -75,6 +77,7 @@
     loading = true;
     error = '';
     selected = '';
+    mergeSelection = [];
     try {
       const result = await api.listDirectory(target);
       path = result.path;
@@ -136,11 +139,28 @@
     }
   }
 
-  function select(entry: BrowseEntry): void {
+  function select(entry: BrowseEntry, event?: MouseEvent): void {
     if (entry.directory) {
       selected = '';
+      mergeSelection = [];
     } else {
       selected = entry.path;
+      if (selectedRecorderCommand) {
+        mergeSelection = [];
+        return;
+      }
+      if (event && (event.ctrlKey || event.metaKey)) {
+        if (mergeSelection.includes(entry.path)) {
+          mergeSelection = mergeSelection.filter((path) => path !== entry.path);
+          if (selected === entry.path) {
+            selected = mergeSelection[mergeSelection.length - 1] ?? '';
+          }
+        } else {
+          mergeSelection = [...mergeSelection, entry.path];
+        }
+      } else {
+        mergeSelection = [];
+      }
     }
   }
 
@@ -166,6 +186,7 @@
     source = next;
     sourceFilter = '';
     actionError = '';
+    mergeSelection = [];
   }
 
   function chooseRecorder(name: string): void {
@@ -402,6 +423,9 @@
           bind:value={filter}
         />
       </div>
+      {#if !selectedRecorderCommand}
+        <div class="file-multi-hint">{$t('fileBrowser.multiSelectHint')}</div>
+      {/if}
 
       <div class="file-list">
         {#if loading}
@@ -417,11 +441,18 @@
             <button
               class="file-row"
               class:selected={selected === entry.path}
+              class:in-merge={mergeSelection.includes(entry.path)}
               title={entry.path}
-              on:click={() => select(entry)}
+              on:click={(event) => select(entry, event)}
               on:dblclick={() => activate(entry)}
             >
-              <span class="file-icon"><Icon name={entry.directory ? 'folder' : 'file'} size={14} /></span>
+              <span class="file-icon">
+                {#if mergeSelection.includes(entry.path)}
+                  <Icon name="check" size={14} />
+                {:else}
+                  <Icon name={entry.directory ? 'folder' : 'file'} size={14} />
+                {/if}
+              </span>
               <span class="file-name">{entry.name}</span>
               <span class="file-size">{entry.directory ? '' : formatSize(entry.sizeBytes)}</span>
             </button>
@@ -494,8 +525,20 @@
     <div class="file-dialog-footer">
       {#if source === 'directory'}
         <span class="selected-path" title={selected}>{selected || path}</span>
+        {#if mergeSelection.length >= 2}
+          <button
+            class="primary merge-selected-btn"
+            on:click={() => dispatch('merge', [...mergeSelection])}
+          >
+            {$t('fileBrowser.mergeSelected', { count: mergeSelection.length })}
+          </button>
+        {/if}
         <button on:click={() => dispatch('close')}>{$t('common.cancel')}</button>
-        <button class="primary" on:click={openSelected} disabled={!selectedEntry}>
+        <button
+          class:primary={mergeSelection.length < 2}
+          on:click={openSelected}
+          disabled={!selectedEntry}
+        >
           {selectedRecorderCommand ? $t('fileBrowser.openAndRecord') : $t('common.open')}
         </button>
       {:else}

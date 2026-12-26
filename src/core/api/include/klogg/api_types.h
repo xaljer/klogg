@@ -51,6 +51,7 @@ enum class ErrorCode {
     InvalidSearchId,
     InvalidExtractionId,
     ExtractionCancelled,
+    InvalidArgument,
     InternalError,
 };
 

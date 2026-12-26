@@ -106,6 +106,24 @@ Result<FileInfo> Session::openFileSync( const std::string& path,
     } );
 }
 
+Result<FileInfo> Session::openCompositeSync( const std::vector<std::string>& paths )
+{
+    KLOGG_TRACE_SCOPE( "api", "Session::openCompositeSync" );
+    const auto id = impl_->nextFileId++;
+    return impl_->dispatch( [ & ]( EngineContext* ctx ) {
+        return ctx->openCompositeOnWorker( id, paths );
+    } );
+}
+
+Result<FileInfo> Session::reloadCompositeSync( FileId id )
+{
+    KLOGG_TRACE_SCOPE( "api", "Session::reloadCompositeSync" );
+    const auto newId = impl_->nextFileId++;
+    return impl_->dispatch( [ & ]( EngineContext* ctx ) {
+        return ctx->reloadCompositeOnWorker( id, newId );
+    } );
+}
+
 Result<FileInfo> Session::openFileAsync( const std::string& path, FileCallback onDone,
                                          const std::optional<std::string>& encoding,
                                          bool allowMissing )
@@ -156,6 +174,13 @@ Result<FileInfo> Session::fileInfo( FileId id ) const
     }
     KLOGG_TRACE_SCOPE( "api.read", "Session::fileInfo" );
     return impl_->context->fileInfo( id );
+}
+
+Result<bool> Session::compositeIsStale( FileId id ) const
+{
+    KLOGG_TRACE_SCOPE( "api", "Session::compositeIsStale" );
+    return impl_->dispatch(
+        [ id ]( EngineContext* ctx ) { return ctx->isCompositeStaleOnWorker( id ); } );
 }
 
 Result<std::vector<FileInfo>> Session::openFiles() const
@@ -655,6 +680,9 @@ Result<void> Session::restoreSession( const std::string& json )
         }
 
         auto opened = impl_->dispatch( [ & ]( EngineContext* ctx ) {
+            if ( !file.compositePaths.empty() ) {
+                return ctx->openCompositeOnWorker( id, file.compositePaths );
+            }
             return ctx->openFileOnWorker( id, file.path, encoding, false /* allowMissing */ );
         } );
         if ( !opened ) {

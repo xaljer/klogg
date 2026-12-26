@@ -55,3 +55,73 @@ test('pinned tab state round-trips and defaults to false', () => {
   assert.equal(session?.tabs[0].pinned, true);
   assert.equal(session?.tabs[1].pinned, false);
 });
+
+test('composite tab paths round-trip in their confirmed order', () => {
+  saveSession(
+    {
+      tabs: [
+        {
+          path: '/logs/app.log.2',
+          composite: ['/logs/app.log.2', '/logs/app.log.1', '/logs/app.log'],
+        },
+      ],
+      activeIndex: 0,
+    },
+    'w1',
+  );
+
+  assert.deepEqual(loadSession('w1')?.tabs[0].composite, [
+    '/logs/app.log.2',
+    '/logs/app.log.1',
+    '/logs/app.log',
+  ]);
+});
+
+test('incomplete composite tab data cannot create a one-segment view', () => {
+  localStorage.setItem(
+    sessionStorageKey('w1'),
+    JSON.stringify({
+      tabs: [{ path: 'a.log', composite: ['a.log', 42, ''] }],
+      activeIndex: 0,
+    }),
+  );
+
+  assert.equal(loadSession('w1')?.tabs[0].composite, undefined);
+});
+
+test('composite fingerprints round-trip only when aligned with the paths', () => {
+  saveSession(
+    {
+      tabs: [
+        {
+          path: 'a.log',
+          composite: ['a.log', 'b.log'],
+          compositeFingerprints: ['v1-1-2-3', 'v1-4-5-6'],
+        },
+      ],
+      activeIndex: 0,
+    },
+    'w1',
+  );
+  assert.deepEqual(loadSession('w1')?.tabs[0].compositeFingerprints, [
+    'v1-1-2-3',
+    'v1-4-5-6',
+  ]);
+
+  localStorage.setItem(
+    sessionStorageKey('w1'),
+    JSON.stringify({
+      tabs: [
+        {
+          path: 'a.log',
+          composite: ['a.log', 'b.log'],
+          compositeFingerprints: ['v1-only-one'],
+        },
+      ],
+      activeIndex: 0,
+    }),
+  );
+  const unverified = loadSession('w1')?.tabs[0];
+  assert.deepEqual(unverified?.composite, ['a.log', 'b.log']);
+  assert.equal(unverified?.compositeFingerprints, undefined);
+});

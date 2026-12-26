@@ -69,6 +69,7 @@
 struct IndexedHash {
     int64_t size = 0;
     uint64_t fullDigest = 0;
+    uint64_t fingerprintDigest = 0;
 
     int64_t headerSize = 0;
     uint64_t headerDigest = 0;
@@ -155,6 +156,11 @@ public:
     {
         data_->hash_.headerSize = size;
         data_->hash_.headerDigest = digest;
+    }
+
+    void setFingerprintDigest( uint64_t digest )
+    {
+        data_->hash_.fingerprintDigest = digest;
     }
 
     void setTailHash( uint64_t digest, int64_t offset, int64_t size )

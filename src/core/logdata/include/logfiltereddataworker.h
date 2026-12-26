@@ -54,7 +54,7 @@
 #include "regularexpression.h"
 #include "synchronization.h"
 
-class LogData;
+class LogLineSource;
 
 // Class encapsulating a single matching line
 // Contains the line number the line was found in and its content.
@@ -131,7 +131,7 @@ private:
 
 class SearchOperation {
 public:
-    SearchOperation( const LogData& sourceLogData, AtomicFlag& interruptRequested,
+    SearchOperation( const LogLineSource& sourceLogData, AtomicFlag& interruptRequested,
                      const RegularExpressionPattern& regExp, LineNumber startLine,
                      LineNumber endLine, std::shared_ptr<EngineOptionsHolder> optionsHolder = {} );
     virtual ~SearchOperation() = default;
@@ -157,7 +157,7 @@ protected:
 
     AtomicFlag& interruptRequested_;
     const RegularExpressionPattern regexp_;
-    const LogData& sourceLogData_;
+    const LogLineSource& sourceLogData_;
     LineNumber startLine_;
     LineNumber endLine_;
     std::shared_ptr<EngineOptionsHolder> optionsHolder_;
@@ -168,7 +168,7 @@ protected:
 
 class FullSearchOperation : public SearchOperation {
 public:
-    FullSearchOperation( const LogData& sourceLogData, AtomicFlag& interruptRequested,
+    FullSearchOperation( const LogLineSource& sourceLogData, AtomicFlag& interruptRequested,
                          const RegularExpressionPattern& regExp, LineNumber startLine,
                          LineNumber endLine, std::shared_ptr<EngineOptionsHolder> optionsHolder = {} )
         : SearchOperation( sourceLogData, interruptRequested, regExp, startLine, endLine,
@@ -181,7 +181,7 @@ public:
 
 class LogFilteredDataWorker {
 public:
-    LogFilteredDataWorker( const LogData& sourceLogData, EngineErrorHandler errorHandler,
+    LogFilteredDataWorker( const LogLineSource& sourceLogData, EngineErrorHandler errorHandler,
                            std::shared_ptr<EngineOptionsHolder> optionsHolder = {} );
     ~LogFilteredDataWorker() noexcept;
 
@@ -211,7 +211,7 @@ public:
     SearchResults getSearchResults() const;
 
 private:
-    const LogData& sourceLogData_;
+    const LogLineSource& sourceLogData_;
     AtomicFlag interruptRequested_;
     std::shared_ptr<EngineOptionsHolder> optionsHolder_;
 

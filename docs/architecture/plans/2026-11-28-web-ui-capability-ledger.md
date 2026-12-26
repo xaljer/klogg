@@ -41,7 +41,9 @@ regression even if the UI still looks right.
   `config.toml`; per-file bindings live in `session.toml`. Server-side execution is enabled
   by default only for loopback deployments.
 - **R10 — File changes refresh silently.** A `file.changed` event triggers a reload; a
-  `file.stat` poll is the fallback. There is no "file changed, click refresh" prompt.
+  `file.stat` poll is the fallback. There is no "file changed, click refresh" prompt for a
+  single file. Composite snapshots are the deliberate exception: they keep their opened
+  geometry, show that a source changed, and wait for an explicit reload.
 - **R11 — One highlight implementation.** The main viewport and the filtered view both
   paint the chunks the engine composes (`render.viewport` / `render.filteredLines`). The
   search view overlays only what it owns (the word hit, the row selection); it never runs
@@ -69,6 +71,27 @@ labels; i18n for the whole UI in English and Chinese.
 Files: open from the server directory browser (`fs.list`), URL or path, clipboard, recent
 files, favourites, and the recorder; the open-log dialog groups sources as all/latest/
 favourites/directories/URL/clipboard/record.
+
+Composite documents: native multi-select and Ctrl-click selection in the directory browser
+open a merge/order dialog. The inferred reading order is explained and editable (drag or
+arrow buttons; date/time, rotation suffixes, numbered parts, then low-confidence mtime);
+low-confidence selections default to separate tabs. A composite tab has a stacked icon and
+segment-count badge; its context menu can expand it back into one tab per segment in order.
+The toolbar keeps the normal file-chip path (plus a compact `2/4` position) and follows the
+current line's source file, with size, modified time and encoding following that segment;
+clicking the chip opens the ordered segment list, whose rows jump to that file's first line
+and close the list. The main view draws a light rule with a borderless filename caption in
+the gutter slot at each segment's first line, so labels never cover log text or add rows;
+results show a `file:local-line` origin tag beside the global line number. Saved tabs and
+new-window handoffs carry segment fingerprints; changed, missing or unverifiable sources
+open the latest content with an explicit notice and do not replay the old view, marks or
+search. Tabs restore their confirmed segment order. Backend: `file.openComposite`,
+`file.reloadComposite`, `file.compositeStale` over the shared search/view APIs. Reload
+runs atomically in the core and reuses unchanged indexed segments. A snapshot is not watched
+or auto-followed; changed sources show an explicit reload action, and live search is disabled
+with an explanatory tooltip. No forced encoding or recorder binding is offered, and
+marks/selections remain on global line numbers. Selections are deduplicated and capped at
+64 before metadata requests or the dialog.
 
 Views: xterm viewport with an external gutter (line numbers, marks, matches, events); current
 line highlight; mark rendering; row click, range drag, Shift extend, double-click word, and

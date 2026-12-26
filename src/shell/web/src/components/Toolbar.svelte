@@ -1,5 +1,6 @@
 <script lang="ts">
   import { createEventDispatcher } from 'svelte';
+  import { resolveOrigin } from '../lib/composite';
   import { locale, t } from '../lib/i18n';
   import type { FileInfo } from '../lib/types';
   import Icon from '../ui/Icon.svelte';
@@ -21,7 +22,14 @@
   export let recorderBound = false;
   export let recorderRunning = false;
   export let recorderBusy = false;
-  $: recorderTargetDisabled = !fileInfo || fileInfo.path.includes('://');
+  $: composite = fileInfo?.composite === true;
+  $: segmentList = fileInfo?.segments ?? [];
+  $: currentOrigin = composite
+    ? resolveOrigin(segmentList, currentLine ?? firstLine)
+    : null;
+  $: currentSegment = composite ? (currentOrigin?.segment ?? segmentList[0] ?? null) : null;
+  $: currentSegmentIndex = composite ? (currentOrigin?.index ?? 0) + 1 : 0;
+  $: recorderTargetDisabled = !fileInfo || fileInfo.path.includes('://') || composite;
   $: recorderTitle = recorderRunning
     ? $t('toolbar.recorderStop')
     : recorderBound
@@ -33,6 +41,7 @@
     followChange: boolean;
     wrapChange: boolean;
     goToLine: number;
+    segmentSelect: number;
     nextMark: void;
     prevMark: void;
     closeFile: void;
@@ -45,8 +54,9 @@
   }>();
 
   let goLine = '';
+  let detailsEl: HTMLDetailsElement;
 
-  $: encodingName = fileInfo?.encoding?.name ?? '';
+  $: encodingName = (composite ? currentSegment?.encoding?.name : fileInfo?.encoding?.name) ?? '';
   // The current encoding stays selectable when the list does not carry it.
   $: encodingOptions = [
     ...(encodingName && !encodings.includes(encodingName)
@@ -55,8 +65,20 @@
     ...encodings.map((encoding) => ({ value: encoding, label: encoding })),
   ];
 
-  $: sizeText = fileInfo ? formatBytes(fileInfo.sizeBytes) : '';
-  $: dateText = fileInfo?.lastModifiedMs ? formatDate(fileInfo.lastModifiedMs, $locale) : '';
+  $: sizeText = composite
+    ? currentSegment
+      ? formatBytes(currentSegment.sizeBytes)
+      : ''
+    : fileInfo
+      ? formatBytes(fileInfo.sizeBytes)
+      : '';
+  $: dateText = composite
+    ? currentSegment?.lastModifiedMs
+      ? formatDate(currentSegment.lastModifiedMs, $locale)
+      : ''
+    : fileInfo?.lastModifiedMs
+      ? formatDate(fileInfo.lastModifiedMs, $locale)
+      : '';
   function formatBytes(bytes: number): string {
     if (bytes < 1024) return `${bytes} B`;
     if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
@@ -85,6 +107,13 @@
       goLine = '';
     }
   }
+
+  function selectSegment(firstLine: number): void {
+    if (detailsEl) {
+      detailsEl.open = false;
+    }
+    dispatch('segmentSelect', firstLine);
+  }
 </script>
 
 <div class="toolbar">
@@ -94,7 +123,7 @@
       icon={favorite ? 'star-filled' : 'star'}
       label={favorite ? $t('favorites.remove') : $t('favorites.add')}
       active={favorite}
-      disabled={!fileInfo}
+      disabled={!fileInfo || composite}
       on:click={() => dispatch('favoriteToggle')}
     />
     <IconButton
@@ -119,7 +148,7 @@
       icon="follow"
       label={$t('toolbar.follow')}
       active={follow}
-      disabled={!fileInfo}
+      disabled={!fileInfo || composite}
       on:click={() => dispatch('followChange', !follow)}
     />
     <IconButton
@@ -137,7 +166,7 @@
     />
   </div>
 
-  {#if fileInfo}
+  {#if fileInfo && !composite}
     <div class="toolbar-group recorder-group">
       <button
         class="ui-icon-btn recorder-action"
@@ -163,32 +192,86 @@
 
   <div class="toolbar-file">
     {#if fileInfo}
-      <!-- svelte-ignore a11y_no_static_element_interactions -->
-      <span
-        class="file-chip"
-        title={fileInfo.path}
-        on:contextmenu={(event) => {
-          event.preventDefault();
-          dispatch('fileContextMenu', { x: event.clientX, y: event.clientY });
-        }}
-      >
-        <span class="file-chip-name">{fileInfo.path}</span>
-        <IconButton
-          class="chip-close"
-          icon="x"
-          size="sm"
-          iconSize={12}
-          label={$t('toolbar.closeFile')}
-          on:click={() => dispatch('closeFile')}
-        />
-      </span>
+      {#if composite}
+        <span class="composite-chip-wrap">
+          <details class="composite-details" bind:this={detailsEl}>
+            <summary
+              class="file-chip composite-chip"
+              title={segmentList.map((segment) => segment.path).join(' → ')}
+            >
+              <span class="composite-segment-position" title={$t('composite.currentSegment')}>
+                {currentSegmentIndex}/{segmentList.length}
+              </span>
+              <span class="file-chip-name">{currentSegment?.path ?? fileInfo.path}</span>
+            </summary>
+            <div class="composite-panel">
+              <div class="composite-panel-title">{$t('composite.summaryTitle')}</div>
+              {#each segmentList as segment, index (segment.path)}
+                <button
+                  type="button"
+                  class="composite-panel-row"
+                  class:current={index === (currentOrigin?.index ?? 0)}
+                  title={$t('composite.goToSegment', {
+                    name: segment.path.split(/[\\/]/).pop() || segment.path,
+                  })}
+                  on:click={() => selectSegment(segment.firstLine)}
+                >
+                  <span class="composite-panel-index">{index + 1}</span>
+                  <span class="composite-panel-name">
+                    {segment.path.split(/[\\/]/).pop() || segment.path}
+                  </span>
+                  <span class="composite-panel-lines">
+                    {segment.totalLines.toLocaleString($locale)}
+                    {$t('toolbar.linesLabel', {})}
+                  </span>
+                </button>
+              {/each}
+            </div>
+          </details>
+          <IconButton
+            class="chip-close"
+            icon="x"
+            size="sm"
+            iconSize={12}
+            label={$t('toolbar.closeFile')}
+            on:click={() => dispatch('closeFile')}
+          />
+        </span>
+      {:else}
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <span
+          class="file-chip"
+          title={fileInfo.path}
+          on:contextmenu={(event) => {
+            event.preventDefault();
+            dispatch('fileContextMenu', { x: event.clientX, y: event.clientY });
+          }}
+        >
+          <span class="file-chip-name">{fileInfo.path}</span>
+          <IconButton
+            class="chip-close"
+            icon="x"
+            size="sm"
+            iconSize={12}
+            label={$t('toolbar.closeFile')}
+            on:click={() => dispatch('closeFile')}
+          />
+        </span>
+      {/if}
       <span class="toolbar-info size-info">{sizeText}</span>
       {#if dateText}
         <span class="toolbar-info date-info" title={$t('toolbar.modifiedAt', { date: dateText })}>
           {$t('toolbar.modifiedAt', { date: dateText })}
         </span>
       {/if}
-      {#if encodings.length}
+      {#if composite}
+        <span
+          class="toolbar-info encoding-info composite-encoding"
+          title={$t('composite.perSegmentEncoding')}
+        >
+          {encodingName}
+        </span>
+      {:else if encodings.length}
         <MenuSelect
           class="encoding-select"
           label={$t('toolbar.encoding')}

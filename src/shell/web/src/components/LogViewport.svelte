@@ -30,7 +30,7 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
   import { renderAnsiOption, type AnsiProcessing } from '../lib/ansi';
 import { planDragRelayout, type FrameWindow } from '../lib/drag-relayout';
 import { viewportWindow } from '../lib/viewport-fetch';
-  import type { ViewportLine } from '../lib/types';
+  import type { FileSegmentInfo, ViewportLine } from '../lib/types';
   import { LineFlagEvent, LineFlagMark, LineFlagMatch } from '../lib/types';
   import type { Palette } from '../lib/theme';
   import {
@@ -78,6 +78,8 @@ import { viewportWindow } from '../lib/viewport-fetch';
   // an unwrapped line can be read to its end (the desktop view sizes its scroll
   // bar from the same value).
   export let maxLineLength = 0;
+  // Composite documents only: ordered segment metadata for boundary markers.
+  export let segments: FileSegmentInfo[] | null = null;
   // Bumped when marks (or other server-side frame state) change, so the
   // composed frame is fetched again.
   // Bumped when the frame (flags, colours, marks) must be fetched again.
@@ -107,6 +109,7 @@ import { viewportWindow } from '../lib/viewport-fetch';
   let gutterEl: HTMLDivElement;
   let currentLineEl: HTMLDivElement;
   let markedLinesEl: HTMLDivElement;
+  let boundaryEl: HTMLDivElement;
   let selectedLinesEl: HTMLDivElement;
   let wordHitsEl: HTMLDivElement;
   let selection: RowSelectionController | null = null;
@@ -909,6 +912,52 @@ import { viewportWindow } from '../lib/viewport-fetch';
     );
   }
 
+  function layoutBoundaryLines() {
+    if (!boundaryEl) {
+      return;
+    }
+    if (!segments?.length || !term || rowMap.length === 0) {
+      boundaryEl.replaceChildren();
+      return;
+    }
+    const screen = term.element?.querySelector('.xterm-screen') as HTMLElement | null;
+    if (!screen) {
+      boundaryEl.replaceChildren();
+      return;
+    }
+    const screenRect = screen.getBoundingClientRect();
+    const viewportRect = viewportEl.getBoundingClientRect();
+    const rowHeight = term.rows > 0 ? screenRect.height / term.rows : 18;
+    const starts = new Map(segments.map((segment, index) => [segment.firstLine, { segment, index }]));
+    const items: HTMLElement[] = [];
+    rowMap.forEach((row, rowIndex) => {
+      if (row.partIndex !== 0) {
+        return;
+      }
+      const boundary = starts.get(row.line.lineNumber);
+      if (!boundary) {
+        return;
+      }
+      const top = screenRect.top - viewportRect.top + rowIndex * rowHeight;
+      const line = document.createElement('div');
+      line.className = 'composite-boundary-line';
+      line.style.top = `${top}px`;
+      items.push(line);
+
+      const tag = document.createElement('span');
+      tag.className = 'composite-boundary-tag';
+      const filename = boundary.segment.path.split(/[\\/]/).pop() || boundary.segment.path;
+      tag.textContent = filename;
+      tag.title = boundary.segment.path;
+      tag.style.top = `${top + 1}px`;
+      // The label occupies the gutter for its boundary row, never the log text.
+      tag.style.left = '0px';
+      tag.style.width = `${Math.max(0, screenRect.left - viewportRect.left - 4)}px`;
+      items.push(tag);
+    });
+    boundaryEl.replaceChildren(...items);
+  }
+
   function layoutWordHighlights() {
     if (!wordHitsEl || !term) {
       return;
@@ -1192,6 +1241,7 @@ import { viewportWindow } from '../lib/viewport-fetch';
     layoutGutter();
     layoutCurrentLine();
     layoutMarkedLines();
+    layoutBoundaryLines();
     layoutSelectedLines();
     layoutWordHighlights();
     if (renderNow) {
@@ -1408,6 +1458,7 @@ import { viewportWindow } from '../lib/viewport-fetch';
         layoutGutter();
         layoutCurrentLine();
         layoutMarkedLines();
+        layoutBoundaryLines();
         layoutSelectedLines();
         layoutWordHighlights();
       });
@@ -1787,9 +1838,11 @@ import { viewportWindow } from '../lib/viewport-fetch';
   $: if (term) {
     void currentLine;
     void quickWords;
+    void segments;
     layoutCurrentLine();
     layoutGutter();
     layoutMarkedLines();
+    layoutBoundaryLines();
     layoutSelectedLines();
     layoutWordHighlights();
     scheduleRender();
@@ -1864,6 +1917,7 @@ import { viewportWindow } from '../lib/viewport-fetch';
   </div>
   <div class="selected-lines-overlay" bind:this={selectedLinesEl}></div>
   <div class="current-line-overlay" bind:this={currentLineEl}></div>
+  <div class="composite-boundary-overlay" bind:this={boundaryEl} aria-hidden="true"></div>
 
   {#if loadingVisible}
     <div class="viewport-loading">{$t('logView.loading')}</div>

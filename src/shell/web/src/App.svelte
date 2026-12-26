@@ -55,11 +55,17 @@
   import CrawlerPane from './components/CrawlerPane.svelte';
   import FileBrowser from './components/FileBrowser.svelte';
   import NoticeHost from './components/NoticeHost.svelte';
+  import MergeOpenDialog from './components/MergeOpenDialog.svelte';
   import OpenLocationDialog from './components/OpenLocationDialog.svelte';
   import SettingsDialog from './components/SettingsDialog.svelte';
   import Icon from './ui/Icon.svelte';
   import IconButton from './ui/IconButton.svelte';
   import TabBar from './components/TabBar.svelte';
+  import {
+    MAX_COMPOSITE_SEGMENTS,
+    commonSegmentTitle,
+    normalizeCompositeSelection,
+  } from './lib/composite';
 
   interface MenuItem {
     id: string;
@@ -83,6 +89,11 @@
     // opens and never written to the session.
     initialView?: ViewHandoffState | null;
     recorderCommand?: string;
+    compositePaths?: string[];
+    /** Last fingerprint set reported by the engine for this snapshot. */
+    compositeFingerprints?: string[];
+    /** One-shot fingerprints that must match before saved state is restored. */
+    restoreFingerprints?: string[] | null;
     pinned: boolean;
   }
 
@@ -103,6 +114,7 @@
 
   let browserOpen = false;
   let browserStartPath = '';
+  let mergeDialogPaths: string[] | null = null;
   let locationOpen = false;
   let locationInitial = '';
   let settingsOpen = false;
@@ -215,7 +227,7 @@
 
   function renameTab(tabId: string): void {
     const tab = tabs.find((item) => item.id === tabId);
-    if (!tab) {
+    if (!tab || tab.compositePaths?.length) {
       return;
     }
     const name = window.prompt($t('app.tab.renamePrompt'), tab.title);
@@ -228,7 +240,7 @@
 
   function resetTabName(tabId: string): void {
     const tab = tabs.find((item) => item.id === tabId);
-    if (!tab) {
+    if (!tab || tab.compositePaths?.length) {
       return;
     }
     tabNames = setTabName(tab.path, '', tabNames);
@@ -250,7 +262,25 @@
 
   function openInNewWindow(tab: TabDescriptor): void {
     const url = new URL(window.location.href);
-    url.searchParams.set('file', tab.path);
+    if (tab.compositePaths?.length) {
+      url.searchParams.delete('file');
+      url.searchParams.set('composite', JSON.stringify(tab.compositePaths));
+      if (
+        tab.compositeFingerprints?.length === tab.compositePaths.length &&
+        tab.compositeFingerprints.every((fingerprint) => fingerprint.length > 0)
+      ) {
+        url.searchParams.set(
+          'compositeFingerprints',
+          JSON.stringify(tab.compositeFingerprints),
+        );
+      } else {
+        url.searchParams.delete('compositeFingerprints');
+      }
+    } else {
+      url.searchParams.delete('composite');
+      url.searchParams.delete('compositeFingerprints');
+      url.searchParams.set('file', tab.path);
+    }
     const session = tab.pane?.getSession?.() ?? null;
     const split = tab.pane?.getSplitPercent?.();
     // A pane that has not opened its file yet has no view worth handing over.
@@ -263,20 +293,27 @@
     try {
       const url = new URL(window.location.href);
       stripViewHandoff(url);
+      url.searchParams.delete('compositeFingerprints');
       window.history.replaceState(null, '', url.toString());
     } catch {
       // history may be unavailable in sandboxed frames
     }
   }
 
-  function updateUrl(path: string | null): void {
+  function updateUrl(path: string | null, compositePaths?: string[]): void {
     try {
       const url = new URL(window.location.href);
-      if (path) {
+      if (compositePaths?.length) {
+        url.searchParams.delete('file');
+        url.searchParams.set('composite', JSON.stringify(compositePaths));
+      } else if (path) {
+        url.searchParams.delete('composite');
         url.searchParams.set('file', path);
       } else {
         url.searchParams.delete('file');
+        url.searchParams.delete('composite');
       }
+      url.searchParams.delete('compositeFingerprints');
       window.history.replaceState(null, '', url.toString());
     } catch {
       // history may be unavailable in sandboxed frames
@@ -294,7 +331,8 @@
   function selectTab(id: string): void {
     if (tabs.some((tab) => tab.id === id)) {
       activeId = id;
-      updateUrl(tabs.find((tab) => tab.id === id)?.path ?? null);
+      const tab = tabs.find((item) => item.id === id);
+      updateUrl(tab?.path ?? null, tab?.compositePaths);
       persistSession();
     }
   }
@@ -323,7 +361,9 @@
       return;
     }
 
-    const existing = tabs.find((tab) => normPath(tab.path) === normPath(trimmed));
+    const existing = tabs.find(
+      (tab) => !tab.compositePaths?.length && normPath(tab.path) === normPath(trimmed),
+    );
     if (existing) {
       selectTab(existing.id);
       if (recorderCommand) {
@@ -359,6 +399,75 @@
     persistSession();
   }
 
+  function openComposite(
+    paths: string[],
+    restoreState: Record<string, unknown> | null = null,
+    pinned = false,
+    initialView: ViewHandoffState | null = null,
+    expectedFingerprints: string[] | null = null,
+  ): void {
+    const selection = normalizeCompositeSelection(paths);
+    const ordered = selection.paths;
+    if (ordered.length < 2) {
+      if (ordered.length === 1) {
+        void openUserPath(ordered[0]);
+      }
+      return;
+    }
+    const key = ordered.map(normPath).join('\u0000');
+    const existing = tabs.find(
+      (tab) =>
+        tab.compositePaths?.length === ordered.length &&
+        tab.compositePaths.map(normPath).join('\u0000') === key,
+    );
+    if (existing) {
+      selectTab(existing.id);
+      return;
+    }
+    const id = `tab-${nextTabId++}`;
+    const title = commonSegmentTitle(ordered) ?? $t('composite.tabTitle', { count: ordered.length });
+    const tab: TabDescriptor = {
+      id,
+      path: ordered[0],
+      title,
+      pane: null,
+      restoreState,
+      initialView,
+      pinned,
+      compositePaths: ordered,
+      restoreFingerprints:
+        expectedFingerprints?.length === ordered.length && expectedFingerprints.every(Boolean)
+          ? [...expectedFingerprints]
+          : null,
+    };
+    if (pinned) {
+      const next = [...tabs];
+      const pinnedCount = next.filter((item) => item.pinned).length;
+      next.splice(pinnedCount, 0, tab);
+      tabs = next;
+    } else {
+      tabs = [...tabs, tab];
+    }
+    activeId = id;
+    updateUrl(ordered[0], ordered);
+    persistSession();
+  }
+
+  function showMergeDialog(paths: string[]): void {
+    const selection = normalizeCompositeSelection(paths);
+    if (selection.truncated > 0) {
+      notify.warning('composite.selectionLimited', { limit: MAX_COMPOSITE_SEGMENTS });
+    }
+    if (selection.duplicates > 0) {
+      notify.warning('composite.selectionDeduplicated', { limit: MAX_COMPOSITE_SEGMENTS });
+    }
+    if (selection.paths.length >= 2) {
+      mergeDialogPaths = selection.paths;
+    } else if (selection.paths.length === 1) {
+      void openUserPath(selection.paths[0]);
+    }
+  }
+
   async function closeTab(id: string): Promise<void> {
     const tab = tabs.find((item) => item.id === id);
     if (!tab) {
@@ -374,9 +483,73 @@
     if (activeId === id) {
       const next = tabs[Math.min(index, tabs.length - 1)];
       activeId = next?.id ?? '';
-      updateUrl(next?.path ?? null);
+      updateUrl(next?.path ?? null, next?.compositePaths);
     }
     persistSession();
+  }
+
+  async function expandCompositeTab(tabId: string): Promise<void> {
+    const tab = tabs.find((item) => item.id === tabId);
+    const paths = tab?.compositePaths?.length ? [...tab.compositePaths] : [];
+    if (!tab || paths.length < 2) {
+      return;
+    }
+    const position = tabs.indexOf(tab);
+    const wasActive = activeId === tab.id;
+    const paneState = (tab.pane?.getState?.() ?? null) as Record<string, any> | null;
+    const preferredPath =
+      typeof paneState?.currentSegmentPath === 'string'
+        ? paneState.currentSegmentPath
+        : paths[0];
+    try {
+      await tab.pane?.close();
+    } catch {
+      // The server also drops the snapshot when the tab is closed.
+    }
+    if (!tabs.some((item) => item.id === tabId)) {
+      return;
+    }
+
+    let next = tabs.filter((item) => item.id !== tabId);
+    let insertAt = Math.min(position, next.length);
+    const segmentTabs = new Map<string, string>();
+    for (const path of paths) {
+      const key = normPath(path);
+      const existing = next.find(
+        (item) => !item.compositePaths?.length && normPath(item.path) === key,
+      );
+      if (existing) {
+        segmentTabs.set(key, existing.id);
+        continue;
+      }
+      const id = `tab-${nextTabId++}`;
+      next.splice(insertAt, 0, {
+        id,
+        path,
+        title: displayName(path),
+        pane: null,
+        pinned: tab.pinned,
+      });
+      insertAt += 1;
+      segmentTabs.set(key, id);
+    }
+    tabs = next;
+    if (wasActive) {
+      const preferred =
+        segmentTabs.get(normPath(preferredPath)) ??
+        segmentTabs.get(normPath(paths[0])) ??
+        next[Math.min(position, next.length - 1)]?.id ??
+        '';
+      if (preferred) {
+        selectTab(preferred);
+      } else {
+        activeId = '';
+        updateUrl(null);
+        persistSession();
+      }
+    } else {
+      persistSession();
+    }
   }
 
   async function closeOthers(keepId: string): Promise<void> {
@@ -502,6 +675,10 @@
         title: $t('app.dialog.openFileTitle'),
         defaultPath: dialogDirectory(activeTab?.path ?? lastPath()),
       });
+      if (files.length > 1) {
+        showMergeDialog(files);
+        return;
+      }
       for (const file of files) {
         await openUserPath(file);
       }
@@ -715,10 +892,40 @@
       // The pane consumed the handoff while opening the file; drop it so a
       // second open of this tab cannot replay a stale position.
       tab.initialView = null;
+      tab.restoreState = null;
+      tab.restoreFingerprints = null;
+    }
+    if (info.composite) {
+      if (tab && info.segments?.length) {
+        tab.compositePaths = info.segments.map((segment) => segment.path);
+        const fingerprints = info.segments.map((segment) => segment.fingerprint ?? '');
+        tab.compositeFingerprints = fingerprints.every((fingerprint) => fingerprint.length > 0)
+          ? fingerprints
+          : undefined;
+      }
+      if (activeId === tabId) {
+        updateUrl(info.path, tab?.compositePaths);
+      }
+      persistSession();
+      return;
     }
     setTabMeta(tabId, info.path, displayName(info.path));
     if (activeId === tabId) {
       updateUrl(info.path);
+    }
+  }
+
+  async function confirmMergeOpen(detail: {
+    mode: 'merge' | 'tabs';
+    paths: string[];
+  }): Promise<void> {
+    mergeDialogPaths = null;
+    if (detail.mode === 'merge') {
+      openComposite(detail.paths);
+      return;
+    }
+    for (const path of detail.paths) {
+      await openUserPath(path);
     }
   }
 
@@ -729,22 +936,29 @@
     }
     const index = tabs.indexOf(tab);
     const isUrl = /^https?:\/\//i.test(tab.path);
+    const isComposite = (tab.compositePaths?.length ?? 0) > 0;
     const closableLeft = tabs.slice(0, index).some((item) => !item.pinned);
     const closableRight = tabs.slice(index + 1).some((item) => !item.pinned);
     const closableOthers = tabs.some((item) => item.id !== tabId && !item.pinned);
     const items: MenuItem[] = [
       { id: 'tab-pin', label: tab.pinned ? $t('app.tab.unpin') : $t('app.tab.pin') },
+      ...(isComposite
+        ? [{ id: 'tab-expand', label: $t('app.tab.expand') }]
+        : []),
       { id: 'tab-sep-pin', label: '', separator: true },
       { id: 'tab-open-window', label: $t('app.tab.openWindow') },
       { id: 'tab-sep-1', label: '', separator: true },
-      { id: 'tab-copy-path', label: $t('app.tab.copyPath') },
-      { id: 'tab-open-folder', label: $t('app.tab.openFolder'), disabled: isUrl },
+      {
+        id: 'tab-copy-path',
+        label: isComposite ? $t('composite.copyPaths') : $t('app.tab.copyPath'),
+      },
+      { id: 'tab-open-folder', label: $t('app.tab.openFolder'), disabled: isUrl || isComposite },
       { id: 'tab-sep-2', label: '', separator: true },
-      { id: 'tab-rename', label: $t('app.tab.rename') },
+      { id: 'tab-rename', label: $t('app.tab.rename'), disabled: isComposite },
       {
         id: 'tab-reset-name',
         label: $t('app.tab.resetName'),
-        disabled: !tabNames[tab.path],
+        disabled: isComposite || !tabNames[tab.path],
       },
       { id: 'tab-sep-3', label: '', separator: true },
       {
@@ -814,6 +1028,9 @@
       case 'tab-pin':
         toggleTabPinned(menu.tabId);
         break;
+      case 'tab-expand':
+        void expandCompositeTab(menu.tabId);
+        break;
       case 'tab-close':
         void closeTab(menu.tabId);
         break;
@@ -836,7 +1053,7 @@
         break;
       case 'tab-copy-path':
         if (tab) {
-          void copyText(tab.path);
+          void copyText(tab.compositePaths?.join('\n') ?? tab.path);
         }
         break;
       case 'tab-open-folder':
@@ -1138,10 +1355,17 @@
         .map((tab) => {
           const paneState = (tab.pane?.getSession?.() ?? null) as Record<string, any> | null;
           const state = paneState?.opened ? paneState : (tab.restoreState ?? paneState);
+          const compositeFingerprints =
+            tab.compositePaths?.length &&
+            tab.compositeFingerprints?.length === tab.compositePaths.length
+              ? [...tab.compositeFingerprints]
+              : null;
           return {
             path: tab.path,
             state: state ?? undefined,
             pinned: tab.pinned,
+            ...(tab.compositePaths?.length ? { composite: [...tab.compositePaths] } : {}),
+            ...(compositeFingerprints ? { compositeFingerprints } : {}),
           };
         }),
       activeIndex: Math.max(0, tabs.findIndex((tab) => tab.id === activeId)),
@@ -1158,7 +1382,17 @@
       return false;
     }
     for (const item of session.tabs) {
-      openPath(item.path, item.state ?? null, undefined, false, item.pinned === true);
+      if (item.composite && item.composite.length >= 2) {
+        openComposite(
+          item.composite,
+          item.state ?? null,
+          item.pinned === true,
+          null,
+          item.compositeFingerprints ?? null,
+        );
+      } else {
+        openPath(item.path, item.state ?? null, undefined, false, item.pinned === true);
+      }
     }
     const target = tabs[Math.min(session.activeIndex, tabs.length - 1)];
     if (target) {
@@ -1221,13 +1455,55 @@
         recorderBindings = {};
       }
 
-      const requested = new URLSearchParams(window.location.search).get('file');
+      const launchParams = new URLSearchParams(window.location.search);
+      const requested = launchParams.get('file');
+      let requestedComposite: string[] | null = null;
+      let requestedFingerprints: string[] | null = null;
+      try {
+        const parsed = JSON.parse(launchParams.get('composite') ?? 'null');
+        if (Array.isArray(parsed)) {
+          const clean = parsed
+            .filter((path): path is string => typeof path === 'string' && path.trim().length > 0)
+            .slice(0, 64);
+          if (clean.length >= 2) {
+            requestedComposite = clean;
+          }
+        }
+      } catch {
+        requestedComposite = null;
+      }
+      if (requestedComposite) {
+        try {
+          const parsed = JSON.parse(launchParams.get('compositeFingerprints') ?? 'null');
+          if (
+            Array.isArray(parsed) &&
+            parsed.length === requestedComposite.length &&
+            parsed.every(
+              (fingerprint): fingerprint is string =>
+                typeof fingerprint === 'string' &&
+                fingerprint.length > 0 &&
+                fingerprint.length <= 256,
+            )
+          ) {
+            requestedFingerprints = parsed;
+          }
+        } catch {
+          requestedFingerprints = null;
+        }
+      }
       // View state from the window that opened this one: applied once by the
       // pane, then removed so a reload does not restore a stale view.
       const initialView = readViewHandoff(window.location.search);
       const session = loadSession();
-      const savedForRequested =
-        requested === null
+      const savedForRequested = requestedComposite
+        ? (session?.tabs.find(
+            (item) =>
+              item.composite?.length === requestedComposite!.length &&
+              item.composite
+                .map(normPath)
+                .join('\u0000') === requestedComposite!.map(normPath).join('\u0000'),
+          ) ?? null)
+        : requested === null
           ? null
           : (session?.tabs.find((item) => normPath(item.path) === normPath(requested)) ?? null);
       // A reload (server restart, replaced client, a refreshed browser tab) keeps
@@ -1236,7 +1512,15 @@
       // position instead of reopening a bare file from the URL; a handed-over
       // view still wins over the saved one.
       const restored = !initialView && savedForRequested !== null ? restoreTabs() : false;
-      if (!restored && requested) {
+      if (!restored && requestedComposite) {
+        openComposite(
+          requestedComposite,
+          savedForRequested?.state ?? null,
+          false,
+          initialView,
+          requestedFingerprints,
+        );
+      } else if (!restored && requested) {
         openPath(
           requested,
           savedForRequested?.state ?? null,
@@ -1251,7 +1535,7 @@
           openPath(initial);
         }
       }
-      if (initialView || requested) {
+      if (initialView || requested || requestedComposite) {
         stripViewHandoffFromAddressBar();
       }
 
@@ -1286,7 +1570,12 @@
         clientId: api.clientId,
         connection,
         activeTabId: activeId,
-        tabs: tabs.map((tab) => ({ id: tab.id, path: tab.path, title: tab.title })),
+        tabs: tabs.map((tab) => ({
+          id: tab.id,
+          path: tab.path,
+          title: tab.title,
+          compositePaths: tab.compositePaths,
+        })),
         browserOpen,
         notices: noticeSnapshot(),
       };
@@ -1297,10 +1586,12 @@
         path: tab.path,
         title: tab.title,
         restoreState: tab.restoreState,
+        compositePaths: tab.compositePaths,
       }));
     },
     openFile: openPath,
     openPath,
+    openComposite,
     showBrowser,
     openLocation,
     openClipboard,
@@ -1333,6 +1624,9 @@
         title: tab.title,
         path: tab.path,
         pinned: tab.pinned,
+        composite: !!tab.compositePaths?.length,
+        segmentCount: tab.compositePaths?.length,
+        segments: tab.compositePaths,
       }))}
       {activeId}
       {connection}
@@ -1360,8 +1654,10 @@
           {api}
           active={tab.id === activeId}
           path={tab.path}
+          compositePaths={tab.compositePaths ?? null}
           restoreState={tab.restoreState ?? null}
           initialView={tab.initialView ?? null}
+          restoreFingerprints={tab.restoreFingerprints ?? null}
           defaultWrap={settings.autoWrap}
           defaultFollow={settings.autoFollow}
           theme={paneTheme}
@@ -1615,6 +1911,11 @@
       pendingRecorderCommand = null;
       openPath(event.detail.path, null, event.detail.command);
     }}
+    on:merge={(event) => {
+      browserOpen = false;
+      pendingRecorderCommand = null;
+      showMergeDialog(event.detail);
+    }}
     on:openLocal={() => {
       browserOpen = false;
       pendingRecorderCommand = null;
@@ -1625,5 +1926,14 @@
       pendingRecorderCommand = null;
       openSettings('recorder');
     }}
+  />
+{/if}
+
+{#if mergeDialogPaths}
+  <MergeOpenDialog
+    {api}
+    paths={mergeDialogPaths}
+    on:close={() => (mergeDialogPaths = null)}
+    on:confirm={(event) => void confirmMergeOpen(event.detail)}
   />
 {/if}

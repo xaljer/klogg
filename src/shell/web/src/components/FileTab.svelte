@@ -30,7 +30,7 @@
   role="tab"
   aria-selected={active}
   tabindex="0"
-  title={tab.path}
+  title={tab.segments?.length ? tab.segments.join(' → ') : tab.path}
   data-tab-id={tab.id}
   draggable="true"
   on:click={() => dispatch('select', tab.id)}
@@ -58,7 +58,15 @@
       <Icon name="pin" size={13} />
     </span>
   {/if}
+  {#if tab.composite}
+    <span class="file-tab-layers" aria-hidden="true">
+      <Icon name="layers" size={14} />
+    </span>
+  {/if}
   <span class="file-tab-title">{titleOf(tab)}</span>
+  {#if tab.composite && tab.segmentCount}
+    <span class="file-tab-badge">{$t('composite.badge', { count: tab.segmentCount })}</span>
+  {/if}
   <IconButton
     class="file-tab-close"
     icon="x"

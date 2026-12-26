@@ -30,7 +30,7 @@
 
 #include "linetypes.h"
 
-class LogData;
+class LogLineSource;
 
 enum class EventType {
     Instance,
@@ -290,14 +290,14 @@ class EventVisualizationManager {
     // Extract events from existing search results in LogFilteredData
     // This is the preferred method - uses the same efficient search as klogg's main search
     std::vector<LogEvent>
-    extractEventsFromSearchResults( const LogData* logData,
+    extractEventsFromSearchResults( const LogLineSource* logData,
                                     const std::vector<LineNumber>& matchingLines,
                                     const std::vector<EventRule>& rules );
 
     // Same as above, but with an explicit parsing rule instead of the first
     // enabled one from the configured log types
     std::vector<LogEvent>
-    extractEventsFromSearchResults( const LogData* logData,
+    extractEventsFromSearchResults( const LogLineSource* logData,
                                     const std::vector<LineNumber>& matchingLines,
                                     const std::vector<EventRule>& rules,
                                     const LogParsingRule* parsingRule );
@@ -319,7 +319,8 @@ class EventVisualizationManager {
         bool hasTraceProcessor = false;
     };
     ExportResult exportToPerfetto( const std::string& sourceFileName,
-                                   const std::vector<EventRule>& rules, const LogData* logData,
+                                   const std::vector<EventRule>& rules,
+                                   const LogLineSource* logData,
                                    const std::vector<LineNumber>& matchingLines );
 
   private:

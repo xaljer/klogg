@@ -43,6 +43,7 @@
 #include <atomic>
 #include <cstdint>
 #include <chrono>
+#include <cstdio>
 #include <cstdint>
 #include <filesystem>
 #include <cstdint>
@@ -71,15 +72,49 @@
 
 #include "logdata.h"
 
+namespace {
+constexpr std::size_t kFingerprintSampleBytes = 64 * 1024;
+
+std::string formatFingerprint( const IndexedHash& hash, int64_t modifiedTicks )
+{
+    char buffer[256];
+    std::snprintf( buffer, sizeof( buffer ), "v1-%llx-%llx-%llx",
+                   static_cast<unsigned long long>( hash.size ),
+                   static_cast<unsigned long long>( modifiedTicks ),
+                   static_cast<unsigned long long>( hash.fingerprintDigest ) );
+    return buffer;
+}
+
+bool addDigestRange( klogg::FileHandle& file, int64_t offset, int64_t length, FileDigest& hasher )
+{
+    std::vector<char> buffer( kFingerprintSampleBytes );
+    int64_t consumed = 0;
+    while ( consumed < length ) {
+        const auto toRead = static_cast<std::size_t>(
+            std::min<int64_t>( length - consumed, static_cast<int64_t>( buffer.size() ) ) );
+        const auto bytesRead
+            = file.readAt( static_cast<uint64_t>( offset + consumed ), buffer.data(), toRead );
+        if ( bytesRead == 0 ) {
+            return false;
+        }
+        hasher.addData( buffer.data(), bytesRead );
+        consumed += static_cast<int64_t>( bytesRead );
+    }
+    return true;
+}
+} // namespace
+
 LogData::LogData( PostTarget postTarget, LogDataCallbacks callbacks,
-                  std::shared_ptr<EngineOptionsHolder> optionsHolder )
-    : AbstractLogData()
+                  std::shared_ptr<EngineOptionsHolder> optionsHolder,
+                  bool fileWatchingEnabled )
+    : LogLineSource()
     , indexing_data_( nullptr )
     , operationQueue_( [ this ] { attached_file_->attachReader(); } )
     , codec_( klogg::enc::defaultEncoding() )
     , postTarget_( std::move( postTarget ) )
     , callbacks_( std::move( callbacks ) )
     , optionsHolder_( std::move( optionsHolder ) )
+    , fileWatchingEnabled_( fileWatchingEnabled )
 {
     if ( !optionsHolder_ ) {
         optionsHolder_ = std::make_shared<EngineOptionsHolder>();
@@ -90,8 +125,9 @@ LogData::LogData( PostTarget postTarget, LogDataCallbacks callbacks,
     // postTarget_ cannot reach a destroyed object.
     closingFlag_ = std::make_shared<std::atomic<bool>>( false );
     fileWatcherObserverId_ = FileWatcher::getFileWatcher().addObserver(
-        [ this, guard = closingFlag_ ]( const std::string& fileName ) {
-            if ( guard->load() ) {
+        [ this, guard = closingFlag_, watching = fileWatchingEnabled_ ](
+            const std::string& fileName ) {
+            if ( !watching || guard->load() ) {
                 return;
             }
             fileChangedOnDisk( fileName );
@@ -168,6 +204,65 @@ int64_t LogData::getFileSize() const
 std::optional<std::chrono::system_clock::time_point> LogData::getLastModifiedDate() const
 {
     return lastModifiedDate_;
+}
+
+std::string LogData::getSnapshotFingerprint() const
+{
+    if ( !lastModifiedTicksValid_ ) {
+        return {};
+    }
+    const auto hash = IndexingData::ConstAccessor{ indexing_data_.get() }.getHash();
+    if ( hash.size != getFileSize() ) {
+        return {};
+    }
+    return formatFingerprint( hash, lastModifiedTicks_ );
+}
+
+std::optional<std::string> LogData::fingerprintFile( const std::string& path )
+{
+    const auto filePath = platform::paths::pathFromUtf8( path );
+    std::error_code error;
+    if ( !std::filesystem::is_regular_file( filePath, error ) || error ) {
+        return std::nullopt;
+    }
+    const auto size = std::filesystem::file_size( filePath, error );
+    if ( error || size > static_cast<std::uintmax_t>( std::numeric_limits<int64_t>::max() ) ) {
+        return std::nullopt;
+    }
+    const auto modified = std::filesystem::last_write_time( filePath, error );
+    if ( error ) {
+        return std::nullopt;
+    }
+
+    klogg::FileHandle file;
+    if ( !file.open( path ) ) {
+        return std::nullopt;
+    }
+
+    IndexedHash hash;
+    hash.size = static_cast<int64_t>( size );
+    const auto headSize = std::min<int64_t>( hash.size, kFingerprintSampleBytes );
+    FileDigest hasher;
+    if ( !addDigestRange( file, 0, headSize, hasher ) ) {
+        return std::nullopt;
+    }
+    if ( hash.size > static_cast<int64_t>( kFingerprintSampleBytes ) ) {
+        if ( !addDigestRange( file, hash.size - static_cast<int64_t>( kFingerprintSampleBytes ),
+                              static_cast<int64_t>( kFingerprintSampleBytes ), hasher ) ) {
+            return std::nullopt;
+        }
+    }
+    hash.fingerprintDigest = hasher.digest();
+
+    const auto sizeAfter = std::filesystem::file_size( filePath, error );
+    if ( error || sizeAfter != size ) {
+        return std::nullopt;
+    }
+    const auto modifiedAfter = std::filesystem::last_write_time( filePath, error );
+    if ( error || modifiedAfter != modified ) {
+        return std::nullopt;
+    }
+    return formatFingerprint( hash, static_cast<int64_t>( modified.time_since_epoch().count() ) );
 }
 
 // Return an initialised LogFilteredData. The search is not started.
@@ -254,7 +349,9 @@ void LogData::indexingFinished( LoadingStatus status )
              << IndexingData::ConstAccessor{ indexing_data_.get() }.getNbLines() << " lines.";
 
     if ( status == LoadingStatus::Successful ) {
-        FileWatcher::getFileWatcher().addFile( indexingFileName_ );
+        if ( fileWatchingEnabled_ ) {
+            FileWatcher::getFileWatcher().addFile( indexingFileName_ );
+        }
 
         // Update the modified date/time if the file exists
         lastModifiedDate_.reset();
@@ -266,6 +363,12 @@ void LogData::indexingFinished( LoadingStatus status )
             lastModifiedDate_ = std::chrono::time_point_cast<std::chrono::system_clock::duration>(
                 modifiedTime - std::filesystem::file_time_type::clock::now()
                 + std::chrono::system_clock::now() );
+            lastModifiedTicks_ = static_cast<int64_t>( modifiedTime.time_since_epoch().count() );
+            lastModifiedTicksValid_ = true;
+        }
+        else {
+            lastModifiedTicks_ = 0;
+            lastModifiedTicksValid_ = false;
         }
     }
 
@@ -429,7 +532,7 @@ LineNumber LogData::doGetLineNumber( LineNumber index ) const
     return index;
 }
 
-LogData::RawLines LogData::getLinesRaw( LineNumber firstLine, LinesCount number ) const
+LogLineSource::RawLines LogData::getLinesRaw( LineNumber firstLine, LinesCount number ) const
 {
     RawLines rawLines;
     rawLines.startLine = firstLine;
@@ -482,6 +585,17 @@ LogData::RawLines LogData::getLinesRaw( LineNumber firstLine, LinesCount number 
         rawLines.buffer.clear();
         return rawLines;
     }
+}
+
+std::vector<LogLineSource::RawLines>
+LogData::getLinesRawChunks( LineNumber firstLine, LinesCount number ) const
+{
+    std::vector<RawLines> chunks;
+    auto rawLines = getLinesRaw( firstLine, number );
+    if ( !rawLines.endOfLines.empty() ) {
+        chunks.push_back( std::move( rawLines ) );
+    }
+    return chunks;
 }
 
 klogg::vector<std::string>
@@ -611,7 +725,7 @@ void LogData::doDetachReader() const
     attached_file_->detachReader();
 }
 
-klogg::vector<std::string> LogData::RawLines::decodeLines() const
+klogg::vector<std::string> LogLineSource::RawLines::decodeLines() const
 {
     if ( this->endOfLines.empty() ) {
         return klogg::vector<std::string>();
@@ -661,7 +775,7 @@ klogg::vector<std::string> LogData::RawLines::decodeLines() const
     return decodedLines;
 }
 
-klogg::vector<std::string_view> LogData::RawLines::buildUtf8View() const
+klogg::vector<std::string_view> LogLineSource::RawLines::buildUtf8View() const
 {
     klogg::vector<std::string_view> lines;
     if ( this->endOfLines.empty() || textDecoder.decoder == nullptr ) {

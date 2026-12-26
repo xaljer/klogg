@@ -727,6 +727,23 @@ void IndexOperation::doIndex( OffsetInFile initialPosition )
                                     tailHashSize );
     }
 
+    constexpr auto fingerprintSampleSize = int64_t{ 64 * 1024 };
+    const auto fingerprintHeadSize
+        = std::min<int64_t>( static_cast<int64_t>( state.file_size ), fingerprintSampleSize );
+    FileDigest fingerprintDigest;
+    const auto fingerprintHeadRead = file.readAt(
+        0, hashBuffer.data(), static_cast<size_t>( fingerprintHeadSize ) );
+    fingerprintDigest.addData( hashBuffer.data(), fingerprintHeadRead );
+    if ( static_cast<int64_t>( state.file_size ) > fingerprintSampleSize ) {
+        const auto fingerprintTailOffset
+            = static_cast<int64_t>( state.file_size ) - fingerprintSampleSize;
+        const auto fingerprintTailRead
+            = file.readAt( static_cast<uint64_t>( fingerprintTailOffset ), hashBuffer.data(),
+                           static_cast<size_t>( fingerprintSampleSize ) );
+        fingerprintDigest.addData( hashBuffer.data(), fingerprintTailRead );
+    }
+    scopedAccessor.setFingerprintDigest( fingerprintDigest.digest() );
+
     const auto indexingEndTime = high_resolution_clock::now();
     const auto duration = duration_cast<microseconds>( indexingEndTime - indexingStartTime );
 

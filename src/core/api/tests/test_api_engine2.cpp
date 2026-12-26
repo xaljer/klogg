@@ -248,6 +248,14 @@ void writeRawFile( const QString& path, const QByteArray& bytes )
     out.close();
 }
 
+TempLogFile writeTempRawLogFile( const QByteArray& bytes )
+{
+    TempLogFile file;
+    file.path = tempFilePath();
+    writeRawFile( file.path, bytes );
+    return file;
+}
+
 // Runs a synchronous session call on a side thread. A call stuck on an engine
 // completion that never arrives has to fail its test in seconds instead of
 // blocking the run for the engine's ten minute bound, so a timed-out thread is
@@ -1867,4 +1875,318 @@ TEST_CASE( "API context projection follows extendSearch", "[api][context]" )
     REQUIRE( *lines == expected );
     REQUIRE( session->setSearchContext( *search, 0, 0 ).has_value() );
     REQUIRE( session->getFilteredLineCount( *search ) == 2_lcount );
+}
+
+TEST_CASE( "API composite documents read and search across segment boundaries",
+           "[api][composite]" )
+{
+    auto session = createSession();
+    const auto first = writeTempLogFile( { "alpha one", "shared first", "alpha three" } );
+    const auto second = writeTempUtf16LeFile( { "beta one", "shared second" } );
+    const auto third = writeTempLogFile(
+        { "gamma one", "shared third", "gamma three", "gamma four" } );
+
+    const auto opened = session->openCompositeSync(
+        { first.path.toStdString(), second.path.toStdString(), third.path.toStdString() } );
+    REQUIRE( opened.has_value() );
+    const auto info = *opened;
+    REQUIRE( info.composite );
+    REQUIRE( info.indexed );
+    REQUIRE( info.id > 0 );
+    REQUIRE( info.path == first.path.toStdString() );
+    REQUIRE( info.total_lines == 9_lcount );
+    REQUIRE( info.segments.size() == 3 );
+    REQUIRE( info.segments[ 0 ].first_line == 0_lcount );
+    REQUIRE( info.segments[ 0 ].total_lines == 3_lcount );
+    REQUIRE( info.segments[ 1 ].first_line == 3_lcount );
+    REQUIRE( info.segments[ 1 ].total_lines == 2_lcount );
+    REQUIRE( info.segments[ 1 ].encoding.name == "UTF-16LE" );
+    REQUIRE( info.segments[ 2 ].first_line == 5_lcount );
+    REQUIRE( info.segments[ 2 ].total_lines == 4_lcount );
+    REQUIRE( info.segments[ 1 ].path == second.path.toStdString() );
+    REQUIRE( info.size_bytes
+             == info.segments[ 0 ].size_bytes + info.segments[ 1 ].size_bytes
+                    + info.segments[ 2 ].size_bytes );
+
+    const auto lines = session->getLines( info.id, 0_lnum, 9_lcount, AnsiMode::Raw );
+    REQUIRE( lines.has_value() );
+    REQUIRE( lines->size() == 9 );
+    REQUIRE( ( *lines )[ 0 ].text == "alpha one" );
+    REQUIRE( ( *lines )[ 1 ].text == "shared first" );
+    REQUIRE( ( *lines )[ 2 ].text == "alpha three" );
+    REQUIRE( ( *lines )[ 3 ].text == "beta one" );
+    REQUIRE( ( *lines )[ 4 ].text == "shared second" );
+    REQUIRE( ( *lines )[ 5 ].text == "gamma one" );
+    REQUIRE( ( *lines )[ 8 ].text == "gamma four" );
+
+    const auto batch
+        = session->getLinesBatch( info.id, { 8_lnum, 1_lnum, 4_lnum }, AnsiMode::Raw );
+    REQUIRE( batch.has_value() );
+    REQUIRE( batch->size() == 3 );
+    REQUIRE( ( *batch )[ 0 ].num == 8_lnum );
+    REQUIRE( ( *batch )[ 0 ].text == "gamma four" );
+    REQUIRE( ( *batch )[ 1 ].text == "shared first" );
+    REQUIRE( ( *batch )[ 2 ].text == "shared second" );
+
+    SearchParams params;
+    params.pattern = "shared";
+    params.contextBefore = 1;
+    params.contextAfter = 1;
+    const auto search = session->runSearch( info.id, params );
+    REQUIRE( search.has_value() );
+    REQUIRE( waitForSearchDone( *session, *search ) );
+    const auto progress = session->searchProgress( *search );
+    REQUIRE( progress.has_value() );
+    REQUIRE( progress->total_matches == 3_lcount );
+    const auto matches = session->searchMatches( *search, 0, 20 );
+    REQUIRE( matches.has_value() );
+    const std::vector<LineNumber> expectedMatches = { 1_lnum, 4_lnum, 6_lnum };
+    REQUIRE( *matches == expectedMatches );
+    const auto filtered = session->filteredLineNumbers( *search, 0, 20 );
+    REQUIRE( filtered.has_value() );
+    const std::vector<LineNumber> expectedFiltered = { 0_lnum, 1_lnum, 2_lnum, 3_lnum,
+                                                       4_lnum, 5_lnum, 6_lnum, 7_lnum };
+    REQUIRE( *filtered == expectedFiltered );
+    REQUIRE( session->setSearchContext( *search, 0, 0 ).has_value() );
+    REQUIRE( session->getFilteredLineCount( *search ) == 3_lcount );
+
+    REQUIRE( session->addMarks( info.id, { 0_lnum, 4_lnum, 8_lnum } ).has_value() );
+    const auto marks = session->listMarks( info.id );
+    REQUIRE( marks.has_value() );
+    REQUIRE( marks->size() == 3 );
+    REQUIRE( std::find( marks->begin(), marks->end(), 4_lnum ) != marks->end() );
+
+    const auto fresh = session->compositeIsStale( info.id );
+    REQUIRE( fresh.has_value() );
+    REQUIRE( !*fresh );
+    appendLines( third.path, { "gamma five" } );
+    const auto changed = session->compositeIsStale( info.id );
+    REQUIRE( changed.has_value() );
+    REQUIRE( *changed );
+
+    REQUIRE( session->closeFile( info.id ).has_value() );
+}
+
+TEST_CASE( "API composite search preserves native CRLF bytes", "[api][composite]" )
+{
+    auto session = createSession();
+    const auto first = writeTempRawLogFile( QByteArray( "alpha\r\nbeta\r\n" ) );
+    const auto second = writeTempRawLogFile( QByteArray( "gamma\r\ndelta\r\n" ) );
+
+    SearchParams params;
+    params.pattern = "\\r$";
+    params.isRegex = true;
+    params.caseSensitive = true;
+
+    const auto single = openSyncOrFail( *session, first.path );
+    const auto singleSearch = session->runSearch( single.id, params );
+    REQUIRE( singleSearch.has_value() );
+    REQUIRE( waitForSearchDone( *session, *singleSearch ) );
+    const auto singleMatches = session->searchMatches( *singleSearch, 0, 10 );
+    REQUIRE( singleMatches.has_value() );
+    REQUIRE( *singleMatches == std::vector<LineNumber>{ 0_lnum, 1_lnum } );
+
+    const auto composite = session->openCompositeSync(
+        { first.path.toStdString(), second.path.toStdString() } );
+    REQUIRE( composite.has_value() );
+    const auto compositeSearch = session->runSearch( composite->id, params );
+    REQUIRE( compositeSearch.has_value() );
+    REQUIRE( waitForSearchDone( *session, *compositeSearch ) );
+    const auto progress = session->searchProgress( *compositeSearch );
+    REQUIRE( progress.has_value() );
+    REQUIRE( progress->total_matches == 4_lcount );
+    const auto compositeMatches = session->searchMatches( *compositeSearch, 0, 10 );
+    REQUIRE( compositeMatches.has_value() );
+    REQUIRE( *compositeMatches
+             == std::vector<LineNumber>{ 0_lnum, 1_lnum, 2_lnum, 3_lnum } );
+}
+
+TEST_CASE( "API composite documents skip empty segments in the line map",
+           "[api][composite]" )
+{
+    auto session = createSession();
+    const auto first = writeTempLogFile( { "first" } );
+    const auto empty = writeTempLogFile( {} );
+    const auto last = writeTempLogFile( { "last one", "last two" } );
+
+    const auto opened = session->openCompositeSync(
+        { first.path.toStdString(), empty.path.toStdString(), last.path.toStdString() } );
+    REQUIRE( opened.has_value() );
+    REQUIRE( opened->segments.size() == 3 );
+    REQUIRE( opened->segments[ 0 ].first_line == 0_lcount );
+    REQUIRE( opened->segments[ 1 ].first_line == 1_lcount );
+    REQUIRE( opened->segments[ 1 ].total_lines == 0_lcount );
+    REQUIRE( opened->segments[ 2 ].first_line == 1_lcount );
+    REQUIRE( opened->total_lines == 3_lcount );
+
+    const auto lines = session->getLinesBatch( opened->id, { 2_lnum, 0_lnum, 1_lnum } );
+    REQUIRE( lines.has_value() );
+    REQUIRE( lines->size() == 3 );
+    REQUIRE( ( *lines )[ 0 ].text == "last two" );
+    REQUIRE( ( *lines )[ 1 ].text == "first" );
+    REQUIRE( ( *lines )[ 2 ].text == "last one" );
+
+    SearchParams params;
+    params.pattern = "last";
+    const auto search = session->runSearch( opened->id, params );
+    REQUIRE( search.has_value() );
+    REQUIRE( waitForSearchDone( *session, *search ) );
+    const auto matches = session->searchMatches( *search, 0, 20 );
+    REQUIRE( matches.has_value() );
+    const std::vector<LineNumber> expected = { 1_lnum, 2_lnum };
+    REQUIRE( *matches == expected );
+    REQUIRE( session->closeFile( opened->id ).has_value() );
+}
+
+TEST_CASE( "API composite fingerprint detects same-size preserved-mtime edits",
+           "[api][composite]" )
+{
+    auto session = createSession();
+    const auto first = writeTempRawLogFile( QByteArray( "same\n" ) );
+    const auto second = writeTempRawLogFile( QByteArray( "TEXT\n" ) );
+    const auto secondPath = std::filesystem::path( second.path.toStdWString() );
+    const auto originalTime = std::filesystem::last_write_time( secondPath );
+
+    const auto opened = session->openCompositeSync(
+        { first.path.toStdString(), second.path.toStdString() } );
+    REQUIRE( opened.has_value() );
+    REQUIRE( !opened->segments[ 0 ].fingerprint.empty() );
+    REQUIRE( !opened->segments[ 1 ].fingerprint.empty() );
+    REQUIRE( opened->segments[ 0 ].fingerprint != opened->segments[ 1 ].fingerprint );
+    REQUIRE( session->compositeIsStale( opened->id ).value() == false );
+    REQUIRE( session->fileInfo( opened->id )->composite_stale == false );
+
+    // Same length and restored timestamp: the old size/mtime check missed it.
+    writeRawFile( second.path, QByteArray( "EDIT\n" ) );
+    std::error_code error;
+    std::filesystem::last_write_time( secondPath, originalTime, error );
+    REQUIRE_FALSE( error );
+
+    // An API client that never polls still learns from its search result that
+    // it is searching a stale snapshot, and the core records that state.
+    SearchParams params;
+    params.pattern = "TEXT";
+    const auto search = session->runSearch( opened->id, params );
+    REQUIRE( search.has_value() );
+    REQUIRE( waitForSearchDone( *session, *search ) );
+    const auto progress = session->searchProgress( *search );
+    REQUIRE( progress.has_value() );
+    REQUIRE( progress->composite_stale );
+    REQUIRE( session->fileInfo( opened->id )->composite_stale == true );
+    REQUIRE( session->compositeIsStale( opened->id ).value() == true );
+
+    // Restoring the old bytes does not make the already-invalidated view fresh.
+    writeRawFile( second.path, QByteArray( "TEXT\n" ) );
+    std::filesystem::last_write_time( secondPath, originalTime, error );
+    REQUIRE_FALSE( error );
+    REQUIRE( session->compositeIsStale( opened->id ).value() == true );
+
+    REQUIRE( session->closeFile( opened->id ).has_value() );
+}
+
+TEST_CASE( "API composite reload swaps snapshots and keeps the old one on failure",
+           "[api][composite]" )
+{
+    auto session = createSession();
+    const auto first = writeTempRawLogFile( QByteArray( "first\n" ) );
+    const auto second = writeTempRawLogFile( QByteArray( "second\n" ) );
+    const auto opened = session->openCompositeSync(
+        { first.path.toStdString(), second.path.toStdString() } );
+    REQUIRE( opened.has_value() );
+
+    appendLines( second.path, { "grown" } );
+    REQUIRE( session->compositeIsStale( opened->id ).value() );
+
+    // A failed replacement leaves the previous snapshot and its id intact.
+    const auto movedPath = second.path + ".away";
+    REQUIRE( QFile::rename( second.path, movedPath ) );
+    const auto failed = session->reloadCompositeSync( opened->id );
+    REQUIRE_FALSE( failed.has_value() );
+    REQUIRE( failed.error().code == ErrorCode::FileNotFound );
+    REQUIRE( session->fileInfo( opened->id )->total_lines == 2_lcount );
+    REQUIRE( session->fileInfo( opened->id )->composite_stale );
+    REQUIRE( QFile::rename( movedPath, second.path ) );
+
+    const auto reloaded = session->reloadCompositeSync( opened->id );
+    REQUIRE( reloaded.has_value() );
+    REQUIRE( reloaded->id != opened->id );
+    REQUIRE( reloaded->total_lines == 3_lcount );
+    REQUIRE_FALSE( reloaded->composite_stale );
+    REQUIRE( reloaded->segments[ 0 ].fingerprint == opened->segments[ 0 ].fingerprint );
+    REQUIRE( reloaded->segments[ 1 ].fingerprint != opened->segments[ 1 ].fingerprint );
+    REQUIRE( reloaded->segments[ 1 ].total_lines == 2_lcount );
+    REQUIRE( !session->fileInfo( opened->id ).has_value() );
+    REQUIRE( session->getLines( reloaded->id, 2_lnum, 1_lcount )->at( 0 ).text == "grown" );
+    REQUIRE( session->closeFile( reloaded->id ).has_value() );
+}
+
+TEST_CASE( "API composite documents reject invalid segment lists", "[api][composite]" )
+{
+    auto session = createSession();
+    const auto first = writeTempLogFile( { "one", "two" } );
+    const auto missingPath = tempFilePath().toStdString();
+
+    const auto noPaths = session->openCompositeSync( {} );
+    REQUIRE( !noPaths.has_value() );
+    REQUIRE( noPaths.error().code == ErrorCode::InvalidArgument );
+
+    std::vector<std::string> tooMany;
+    for ( auto index = 0; index < 65; ++index ) {
+        tooMany.push_back( "missing-segment-" + std::to_string( index ) );
+    }
+    const auto oversized = session->openCompositeSync( tooMany );
+    REQUIRE( !oversized.has_value() );
+    REQUIRE( oversized.error().code == ErrorCode::InvalidArgument );
+
+    const auto duplicate
+        = session->openCompositeSync( { first.path.toStdString(), first.path.toStdString() } );
+    REQUIRE( !duplicate.has_value() );
+    REQUIRE( duplicate.error().code == ErrorCode::InvalidArgument );
+
+    const auto missing
+        = session->openCompositeSync( { first.path.toStdString(), missingPath } );
+    REQUIRE( !missing.has_value() );
+    REQUIRE( missing.error().code == ErrorCode::FileNotFound );
+
+    const auto files = session->openFiles();
+    REQUIRE( files.has_value() );
+    REQUIRE( files->empty() );
+
+    const auto single = openSyncOrFail( *session, first.path );
+    const auto notComposite = session->reloadCompositeSync( single.id );
+    REQUIRE( !notComposite.has_value() );
+    REQUIRE( notComposite.error().code == ErrorCode::InvalidArgument );
+    REQUIRE( session->fileInfo( single.id ).has_value() );
+    REQUIRE( session->closeFile( single.id ).has_value() );
+}
+
+TEST_CASE( "API composite session save restores the confirmed segment order and marks",
+           "[api][composite]" )
+{
+    const auto older = writeTempLogFile( { "older", "shared mark" } );
+    const auto newer = writeTempLogFile( { "newer", "tail" } );
+    auto session = createSession();
+    const auto opened = session->openCompositeSync(
+        { older.path.toStdString(), newer.path.toStdString() } );
+    REQUIRE( opened.has_value() );
+    REQUIRE( session->addMarks( opened->id, { 1_lnum, 3_lnum } ).has_value() );
+
+    const auto saved = session->saveSession();
+    REQUIRE( saved.has_value() );
+    REQUIRE( saved->find( "\"compositePaths\"" ) != std::string::npos );
+
+    auto restored = createSession();
+    REQUIRE( restored->restoreSession( *saved ).has_value() );
+    const auto files = restored->openFiles();
+    REQUIRE( files.has_value() );
+    REQUIRE( files->size() == 1 );
+    REQUIRE( ( *files )[ 0 ].composite );
+    REQUIRE( ( *files )[ 0 ].total_lines == 4_lcount );
+    REQUIRE( ( *files )[ 0 ].segments.size() == 2 );
+    REQUIRE( ( *files )[ 0 ].segments[ 0 ].path == older.path.toStdString() );
+    REQUIRE( ( *files )[ 0 ].segments[ 1 ].path == newer.path.toStdString() );
+    const auto marks = restored->listMarks( ( *files )[ 0 ].id );
+    REQUIRE( marks.has_value() );
+    REQUIRE( marks->size() == 2 );
+    REQUIRE( std::find( marks->begin(), marks->end(), 3_lnum ) != marks->end() );
 }

@@ -76,15 +76,55 @@ struct LogDataCallbacks {
     EngineErrorHandler onError;
 };
 
+// Read-only view of indexed lines shared by single files and composite views.
+// Lifecycle operations (attach, reload, file watching) stay on LogData.
+class LogLineSource : public AbstractLogData {
+public:
+    ~LogLineSource() override = default;
+
+    struct RawLines {
+        LineNumber startLine;
+
+        klogg::vector<char> buffer;
+        klogg::vector<int64_t> endOfLines;
+
+        TextDecoder textDecoder;
+
+    public:
+        klogg::vector<std::string> decodeLines() const;
+        klogg::vector<std::string_view> buildUtf8View() const;
+
+    private:
+        mutable klogg::vector<char> utf8Data_;
+    };
+
+    // Native raw block(s) for a global line range. A block keeps the source's
+    // original bytes and decoder, so searching does not round-trip through
+    // displayed text or split lines again.
+    virtual std::vector<RawLines> getLinesRawChunks( LineNumber first,
+                                                     LinesCount number ) const = 0;
+
+    // Batch fetch of an arbitrary set of lines (e.g. the non-contiguous
+    // source lines of a filtered projection). Returns one string per
+    // requested line; per-line failures yield the same warning line as a
+    // sequential getLines call.
+    virtual klogg::vector<std::string> getLinesForLineNumbers(
+        const klogg::vector<LineNumber>& lines ) const = 0;
+
+    virtual int64_t getFileSize() const = 0;
+    virtual std::unique_ptr<LogFilteredData> getNewFilteredData() const = 0;
+};
+
 // Represents a complete set of data to be displayed (ie. a log file content)
 // This class is thread-safe.
-class LogData : public AbstractLogData {
+class LogData : public LogLineSource {
 public:
     // postTarget injects a task into the thread owning the LogData and must
     // never run it inline, the callbacks fire on that thread.
     LogData( PostTarget postTarget, LogDataCallbacks callbacks = {},
-             std::shared_ptr<EngineOptionsHolder> optionsHolder = {} );
-    ~LogData();
+             std::shared_ptr<EngineOptionsHolder> optionsHolder = {},
+             bool fileWatchingEnabled = true );
+    ~LogData() override;
 
     LogData( const LogData& ) = delete;
     LogData& operator=( const LogData&& ) = delete;
@@ -103,12 +143,18 @@ public:
     void interruptLoading();
     // Creates a new filtered data.
     // ownership is passed to the caller
-    std::unique_ptr<LogFilteredData> getNewFilteredData() const;
+    std::unique_ptr<LogFilteredData> getNewFilteredData() const override;
     // Returns the size if the file in bytes
-    int64_t getFileSize() const;
+    int64_t getFileSize() const override;
     // Returns the last modification date for the file.
     // std::nullopt if the file is not on disk.
     std::optional<std::chrono::system_clock::time_point> getLastModifiedDate() const;
+    // Opaque identity of the indexed snapshot: size, exact modification time
+    // and content hashes of the first and last 64 KiB samples. Empty when the
+    // engine could not capture complete metadata.
+    std::string getSnapshotFingerprint() const;
+    // Recompute the same identity from the file currently on disk.
+    static std::optional<std::string> fingerprintFile( const std::string& path );
     // Throw away all the file data and reload/reindex.
     void reload( std::optional<klogg::Encoding> forcedEncoding = std::nullopt );
 
@@ -133,32 +179,11 @@ public:
     size_t addLoadingFinishedListener( std::function<void( LoadingStatus )> listener );
     void removeLoadingFinishedListener( size_t id );
 
-    struct RawLines {
-        LineNumber startLine;
-
-        klogg::vector<char> buffer;
-        klogg::vector<int64_t> endOfLines;
-
-        TextDecoder textDecoder;
-
-    public:
-        klogg::vector<std::string> decodeLines() const;
-        klogg::vector<std::string_view> buildUtf8View() const;
-
-    private:
-        mutable klogg::vector<char> utf8Data_;
-    };
-
     RawLines getLinesRaw( LineNumber first, LinesCount number ) const;
-
-    // Batch fetch of an arbitrary set of lines (e.g. the non-contiguous
-    // source lines of a filtered projection): one index accessor, file
-    // session and decoder for the whole set with a per-line seek+read
-    // inside, instead of one full getLines round per line. Returns one
-    // string per requested line; per-line failures yield the same warning
-    // line the contiguous getLinesFromFile path would pad with.
+    std::vector<RawLines> getLinesRawChunks( LineNumber first,
+                                             LinesCount number ) const override;
     klogg::vector<std::string> getLinesForLineNumbers(
-        const klogg::vector<LineNumber>& lines ) const;
+        const klogg::vector<LineNumber>& lines ) const override;
 
 private:
     // Consider reloading the file when it changes on disk updated
@@ -205,6 +230,8 @@ private:
     bool keepFileClosed_;
 
     std::optional<std::chrono::system_clock::time_point> lastModifiedDate_;
+    int64_t lastModifiedTicks_ = 0;
+    bool lastModifiedTicksValid_ = false;
 
     // Codec to decode text
     TextCodecHolder codec_;
@@ -213,6 +240,7 @@ private:
     PostTarget postTarget_;
     LogDataCallbacks callbacks_;
     std::shared_ptr<EngineOptionsHolder> optionsHolder_;
+    const bool fileWatchingEnabled_;
 
     std::map<size_t, std::function<void( LoadingStatus )>> loadingFinishedListeners_;
     size_t nextListenerId_ = 0;

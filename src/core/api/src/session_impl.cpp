@@ -35,6 +35,7 @@
 #include <utility>
 
 #include "ansi_parser.h"
+#include "compositelogdata.h"
 #include "encoding.h"
 #include "filewatcher.h"
 #include "log.h"
@@ -106,7 +107,7 @@ template <typename T> void deleteOnExecutor( const std::shared_ptr<SessionExecut
 std::shared_ptr<LogFilteredData>
 wrapFilteredData( std::unique_ptr<LogFilteredData> filtered,
                   const std::shared_ptr<SessionExecutor>& executor,
-                  const std::shared_ptr<LogData>& logData )
+                  const std::shared_ptr<LogLineSource>& logData )
 {
     return std::shared_ptr<LogFilteredData>(
         filtered.release(), [ executor, keepAlive = logData ]( LogFilteredData* p ) mutable {
@@ -864,6 +865,201 @@ Result<FileInfo> EngineContext::beginOpenFileOnWorker( FileId id, const std::str
     return info;
 }
 
+Result<FileInfo> EngineContext::openCompositeOnWorker( FileId id,
+                                                       const std::vector<std::string>& paths )
+{
+    return buildCompositeOnWorker( id, paths, nullptr, nullptr );
+}
+
+Result<FileInfo> EngineContext::buildCompositeOnWorker(
+    FileId id, const std::vector<std::string>& paths, const FileInfo* previousInfo,
+    const std::vector<std::shared_ptr<LogData>>* previousChildren )
+{
+    constexpr std::size_t maxSegments = 64;
+    if ( paths.empty() || paths.size() > maxSegments ) {
+        return tl::make_unexpected(
+            Error{ ErrorCode::InvalidArgument, "a composite document needs 1 to 64 segments" } );
+    }
+
+    std::set<std::string> seenPaths;
+    for ( const auto& path : paths ) {
+        std::error_code pathError;
+        if ( !std::filesystem::is_regular_file( platform::paths::pathFromUtf8( path ),
+                                                pathError ) ) {
+            return tl::make_unexpected( Error{ ErrorCode::FileNotFound, path } );
+        }
+        if ( !seenPaths.insert( platform::paths::normalizedPathKey( path ) ).second ) {
+            return tl::make_unexpected( Error{ ErrorCode::InvalidArgument,
+                                               "a segment path is listed more than once: " + path } );
+        }
+    }
+
+    const auto postTarget = [ executor = this->executor ]( std::function<void()> task ) {
+        executor->post( std::move( task ) );
+    };
+    std::vector<CompositeLogData::Segment> segments;
+    std::vector<FileSegmentInfo> metadata;
+    segments.reserve( paths.size() );
+    metadata.reserve( paths.size() );
+
+    for ( std::size_t segmentIndex = 0; segmentIndex < paths.size(); ++segmentIndex ) {
+        const auto& path = paths[ segmentIndex ];
+        std::shared_ptr<LogData> child;
+        FileSegmentInfo segmentInfo;
+        bool reused = false;
+        if ( previousInfo && previousChildren
+             && segmentIndex < previousInfo->segments.size()
+             && segmentIndex < previousChildren->size()
+             && ( *previousChildren )[ segmentIndex ]
+             && previousInfo->segments[ segmentIndex ].path == path ) {
+            const auto currentFingerprint = LogData::fingerprintFile( path );
+            const auto& previousSegment = previousInfo->segments[ segmentIndex ];
+            if ( currentFingerprint && !previousSegment.fingerprint.empty()
+                 && *currentFingerprint == previousSegment.fingerprint ) {
+                child = ( *previousChildren )[ segmentIndex ];
+                segmentInfo = previousSegment;
+                reused = true;
+            }
+        }
+        if ( !reused ) {
+            try {
+                child = std::make_shared<LogData>( postTarget, LogDataCallbacks{}, optionsHolder,
+                                                   false );
+                child->attachFile( path );
+            } catch ( ... ) {
+                return tl::make_unexpected(
+                    Error{ ErrorCode::InternalError, "failed to attach segment: " + path } );
+            }
+            const auto status = waitForReindexCompletion( child.get(), *executor );
+            if ( !status || *status != LoadingStatus::Successful ) {
+                return tl::make_unexpected(
+                    Error{ ErrorCode::InternalError, "failed to index segment: " + path } );
+            }
+            if ( const auto detected = child->getDetectedEncoding() ) {
+                // A fresh LogData starts with the default display codec. Sync it to
+                // the detected segment codec (as onOpenIndexingFinished does for a
+                // single file), including the reindex a geometry change requires.
+                if ( child->setDisplayEncoding( detected->name.c_str() ) ) {
+                    const auto synced = waitForReindexCompletion( child.get(), *executor );
+                    if ( !synced || *synced != LoadingStatus::Successful ) {
+                        return tl::make_unexpected(
+                            Error{ ErrorCode::InternalError,
+                                   "failed to apply segment encoding: " + path } );
+                    }
+                }
+            }
+
+            segmentInfo.path = path;
+            segmentInfo.size_bytes = child->getFileSize();
+            segmentInfo.total_lines = child->getNbLine();
+            segmentInfo.max_line_length = child->getMaxLength();
+            if ( const auto encoding = child->getDetectedEncoding() ) {
+                segmentInfo.encoding = { encoding->name, 1.0f };
+            }
+            else {
+                segmentInfo.encoding = { "Unknown", 0.0f };
+            }
+            const auto modified = child->getLastModifiedDate();
+            segmentInfo.last_modified_ms
+                = modified ? std::chrono::duration_cast<std::chrono::milliseconds>(
+                                 modified->time_since_epoch() )
+                                 .count()
+                           : int64_t{ 0 };
+            segmentInfo.fingerprint = child->getSnapshotFingerprint();
+            if ( segmentInfo.fingerprint.empty() ) {
+                return tl::make_unexpected( Error{ ErrorCode::InternalError,
+                                                   "failed to fingerprint segment: " + path } );
+            }
+        }
+        metadata.push_back( std::move( segmentInfo ) );
+        segments.push_back( CompositeLogData::Segment{ std::move( child ), path } );
+    }
+
+    LogDataCallbacks callbacks;
+    callbacks.onError = [ this, id ]( EngineErrorKind kind, const std::string& message ) {
+        emitEvent( "engine.error", "{\"fileId\":" + std::to_string( id ) + ",\"kind\":\""
+                                       + engineErrorKindName( kind ) + "\",\"message\":\""
+                                       + jsonEscape( message ) + "\"}" );
+    };
+    auto composite = std::shared_ptr<LogLineSource>(
+        new CompositeLogData( std::move( segments ), postTarget, std::move( callbacks ),
+                              optionsHolder ),
+        [ executor = this->executor ]( LogLineSource* p ) { deleteOnExecutor( executor, p ); } );
+
+    auto* layout = static_cast<CompositeLogData*>( composite.get() );
+    FileInfo info;
+    info.id = id;
+    info.path = paths.front();
+    info.size_bytes = 0;
+    info.total_lines = 0_lcount;
+    info.max_line_length = 0_length;
+    info.encoding = { "Mixed", 0.0f };
+    info.last_modified_ms = 0;
+    info.indexed = true;
+    info.composite = true;
+    info.segments.reserve( metadata.size() );
+    for ( std::size_t i = 0; i < metadata.size(); ++i ) {
+        auto segment = metadata[ i ];
+        segment.first_line = layout->segmentAt( i ).firstLine;
+        info.size_bytes += segment.size_bytes;
+        info.max_line_length = std::max( info.max_line_length, segment.max_line_length );
+        info.last_modified_ms = std::max( info.last_modified_ms, segment.last_modified_ms );
+        info.segments.push_back( std::move( segment ) );
+    }
+    info.total_lines = layout->getNbLine();
+
+    auto entry = std::make_shared<FileEntry>();
+    entry->logData = std::move( composite );
+    entry->info = info;
+    entry->watchEnabled = false;
+    {
+        UniqueLock lock( entriesMutex_ );
+        entries.emplace( id, std::move( entry ) );
+    }
+    return info;
+}
+
+Result<FileInfo> EngineContext::reloadCompositeOnWorker( FileId oldId, FileId newId )
+{
+    const auto previousEntry = findFile( oldId );
+    if ( !previousEntry || !previousEntry->logData ) {
+        return tl::make_unexpected(
+            Error{ ErrorCode::FileNotOpen, "unknown file id: " + std::to_string( oldId ) } );
+    }
+    const auto previousInfo = snapshotInfo( *previousEntry );
+    if ( !previousInfo.composite ) {
+        return tl::make_unexpected(
+            Error{ ErrorCode::InvalidArgument, "file is not a composite document" } );
+    }
+
+    std::vector<std::string> paths;
+    paths.reserve( previousInfo.segments.size() );
+    for ( const auto& segment : previousInfo.segments ) {
+        paths.push_back( segment.path );
+    }
+    const auto* previousLayout = static_cast<CompositeLogData*>( previousEntry->logData.get() );
+    std::vector<std::shared_ptr<LogData>> previousChildren;
+    previousChildren.reserve( previousLayout->segmentCount() );
+    for ( std::size_t i = 0; i < previousLayout->segmentCount(); ++i ) {
+        previousChildren.push_back( previousLayout->segmentAt( i ).data );
+    }
+
+    // Build the replacement completely before publishing it. Segments whose
+    // on-disk fingerprint still matches reuse their indexed snapshot, so a
+    // reload of one growing file does not duplicate the whole document.
+    auto rebuilt
+        = buildCompositeOnWorker( newId, paths, &previousInfo, &previousChildren );
+    if ( !rebuilt ) {
+        return rebuilt;
+    }
+    const auto closed = closeFileOnWorker( oldId );
+    if ( !closed ) {
+        closeFileOnWorker( newId );
+        return tl::make_unexpected( closed.error() );
+    }
+    return rebuilt;
+}
+
 void EngineContext::onOpenIndexingFinished( FileId id, LoadingStatus status )
 {
     const auto fileEntry = findFile( id );
@@ -873,6 +1069,10 @@ void EngineContext::onOpenIndexingFinished( FileId id, LoadingStatus status )
     }
 
     if ( !fileEntry->indexingInProgress ) {
+        if ( fileEntry->info.composite ) {
+            return;
+        }
+        auto* logData = static_cast<LogData*>( fileEntry->logData.get() );
         // Reloads (natural growth, UI-driven reload, encoding change) also
         // deliver loadingFinished through the completion callback: keep the
         // cached FileInfo in sync so API readers (line fetching reads counts
@@ -888,9 +1088,9 @@ void EngineContext::onOpenIndexingFinished( FileId id, LoadingStatus status )
             // change (CrawlerWidget::updateEncoding in auto mode) then
             // no-ops when the detection is unchanged and reindexes only when
             // it genuinely changed
-            auto indexCodec = fileEntry->logData->getForcedEncoding();
+            auto indexCodec = logData->getForcedEncoding();
             if ( !indexCodec ) {
-                indexCodec = fileEntry->logData->getDetectedEncoding();
+                indexCodec = logData->getDetectedEncoding();
             }
             {
                 UniqueLock lock( fileEntry->fieldsMutex_ );
@@ -981,7 +1181,7 @@ void EngineContext::onOpenIndexingFinished( FileId id, LoadingStatus status )
         return;
     }
 
-    auto* logData = fileEntry->logData.get();
+    auto* logData = static_cast<LogData*>( fileEntry->logData.get() );
 
     if ( fileEntry->requestedEncoding && !fileEntry->encodingApplied ) {
         fileEntry->encodingApplied = true;
@@ -1112,7 +1312,9 @@ Result<FileInfo> EngineContext::openFileOnWorker( FileId id, const std::string& 
         }
         if ( !snapshotInfo( *fileEntry ).indexed ) {
             reindexInterruptedEntry( *fileEntry );
-            const auto status = waitForReindexCompletion( fileEntry->logData.get(), *executor );
+            const auto status
+                = waitForReindexCompletion( static_cast<LogData*>( fileEntry->logData.get() ),
+                                            *executor );
             if ( !status || *status != LoadingStatus::Successful ) {
                 // Roll back the reference this open took, like the timeout
                 // path of waitForOpenCompletionOnWorker; the nested event
@@ -1259,9 +1461,10 @@ void EngineContext::reindexInterruptedEntry( FileEntry& fileEntry )
     }
     syncEventLinesToSearches( fileEntry );
 
-    fileEntry.logData->reload( fileEntry.requestedEncoding
-                                   ? klogg::enc::fromName( *fileEntry.requestedEncoding )
-                                   : std::nullopt );
+    static_cast<LogData*>( fileEntry.logData.get() )
+        ->reload( fileEntry.requestedEncoding
+                      ? klogg::enc::fromName( *fileEntry.requestedEncoding )
+                      : std::nullopt );
 }
 
 Result<FileInfo> EngineContext::reloadFileOnWorker( FileId id )
@@ -1270,6 +1473,11 @@ Result<FileInfo> EngineContext::reloadFileOnWorker( FileId id )
     if ( !fileEntry || !fileEntry->logData ) {
         return tl::make_unexpected(
             Error{ ErrorCode::FileNotOpen, "unknown file id: " + std::to_string( id ) } );
+    }
+    if ( fileEntry->info.composite ) {
+        return tl::make_unexpected(
+            Error{ ErrorCode::InvalidArgument,
+                   "composite documents must be reloaded as a new document" } );
     }
 
     {
@@ -1281,7 +1489,7 @@ Result<FileInfo> EngineContext::reloadFileOnWorker( FileId id )
     }
     syncEventLinesToSearches( *fileEntry );
 
-    auto* logData = fileEntry->logData.get();
+    auto* logData = static_cast<LogData*>( fileEntry->logData.get() );
     // Pass the current display codec so a user-forced encoding survives the
     // reload instead of falling back to auto-detection
     logData->reload( logData->getDisplayEncoding() );
@@ -1310,6 +1518,11 @@ Result<void> EngineContext::reloadFileAsyncOnWorker( FileId id, FileCallback onD
         return tl::make_unexpected(
             Error{ ErrorCode::FileNotOpen, "unknown file id: " + std::to_string( id ) } );
     }
+    if ( fileEntry->info.composite ) {
+        return tl::make_unexpected(
+            Error{ ErrorCode::InvalidArgument,
+                   "composite documents must be reloaded as a new document" } );
+    }
 
     {
         // Same invalidation as the synchronous reloadFile
@@ -1324,7 +1537,7 @@ Result<void> EngineContext::reloadFileAsyncOnWorker( FileId id, FileCallback onD
             std::make_shared<FileCallback>( std::move( onDone ) ) );
     }
 
-    auto* logData = fileEntry->logData.get();
+    auto* logData = static_cast<LogData*>( fileEntry->logData.get() );
     // Same codec preservation as the synchronous reloadFile; the completion
     // is reported by onOpenIndexingFinished draining pendingReindexCallbacks
     logData->reload( logData->getDisplayEncoding() );
@@ -1338,14 +1551,20 @@ Result<void> EngineContext::interruptLoadingOnWorker( FileId id )
         return tl::make_unexpected(
             Error{ ErrorCode::FileNotOpen, "unknown file id: " + std::to_string( id ) } );
     }
+    if ( fileEntry->info.composite ) {
+        return {};
+    }
 
-    fileEntry->logData->interruptLoading();
+    static_cast<LogData*>( fileEntry->logData.get() )->interruptLoading();
     return {};
 }
 
 void EngineContext::refreshFileInfo( FileEntry& entry )
 {
-    const auto* logData = entry.logData.get();
+    if ( snapshotInfo( entry ).composite ) {
+        return;
+    }
+    const auto* logData = static_cast<const LogData*>( entry.logData.get() );
     // Engine reads first (they take the index/file locks), then the cached
     // fields are committed under the entry lock
     const auto sizeBytes
@@ -1368,6 +1587,9 @@ void EngineContext::refreshFileInfo( FileEntry& entry )
 
 void EngineContext::applyWatchPreference( const FileEntry& entry )
 {
+    if ( snapshotInfo( entry ).composite ) {
+        return;
+    }
     auto& watcher = FileWatcher::getFileWatcher();
     if ( entry.watchEnabled ) {
         watcher.addFile( snapshotInfo( entry ).path );
@@ -1384,6 +1606,9 @@ Result<void> EngineContext::watchFileOnWorker( FileId id, bool enabled )
         return tl::make_unexpected(
             Error{ ErrorCode::FileNotOpen, "unknown file id: " + std::to_string( id ) } );
     }
+    if ( fileEntry->info.composite ) {
+        return {};
+    }
 
     fileEntry->watchEnabled = enabled;
     applyWatchPreference( *fileEntry );
@@ -1397,10 +1622,14 @@ Result<void> EngineContext::checkFileChangesOnWorker( FileId id )
         return tl::make_unexpected(
             Error{ ErrorCode::FileNotOpen, "unknown file id: " + std::to_string( id ) } );
     }
+    if ( fileEntry->info.composite ) {
+        return tl::make_unexpected(
+            Error{ ErrorCode::InvalidArgument, "composite documents are fixed snapshots" } );
+    }
 
     // Same entry point the native watcher uses: it stats the file and queues a
     // CheckDataChangesOperation, which turns appends into PartialReindex only.
-    fileEntry->logData->checkFileChanges();
+    static_cast<LogData*>( fileEntry->logData.get() )->checkFileChanges();
     return {};
 }
 
@@ -1411,6 +1640,11 @@ Result<void> EngineContext::setEncodingOnWorker( FileId id, const std::string& e
         return tl::make_unexpected(
             Error{ ErrorCode::FileNotOpen, "unknown file id: " + std::to_string( id ) } );
     }
+    if ( fileEntry->info.composite ) {
+        return tl::make_unexpected(
+            Error{ ErrorCode::InvalidArgument,
+                   "composite segments keep their detected encodings" } );
+    }
 
     const auto requestedEncoding = klogg::enc::fromName( encoding );
     if ( !requestedEncoding ) {
@@ -1418,7 +1652,7 @@ Result<void> EngineContext::setEncodingOnWorker( FileId id, const std::string& e
             Error{ ErrorCode::EncodingError, "unknown encoding: " + encoding } );
     }
 
-    auto* logData = fileEntry->logData.get();
+    auto* logData = static_cast<LogData*>( fileEntry->logData.get() );
     // The engine reports whether the new codec reindexes the file: only then
     // is there a completion to wait for (a codec that changes bytes to
     // characters but not the line feed geometry applies right away)
@@ -1448,6 +1682,11 @@ Result<void> EngineContext::setEncodingAsyncOnWorker( FileId id, const std::stri
         return tl::make_unexpected(
             Error{ ErrorCode::FileNotOpen, "unknown file id: " + std::to_string( id ) } );
     }
+    if ( fileEntry->info.composite ) {
+        return tl::make_unexpected(
+            Error{ ErrorCode::InvalidArgument,
+                   "composite segments keep their detected encodings" } );
+    }
 
     const auto requestedEncoding = klogg::enc::fromName( encoding );
     if ( !requestedEncoding ) {
@@ -1455,7 +1694,7 @@ Result<void> EngineContext::setEncodingAsyncOnWorker( FileId id, const std::stri
             Error{ ErrorCode::EncodingError, "unknown encoding: " + encoding } );
     }
 
-    auto* logData = fileEntry->logData.get();
+    auto* logData = static_cast<LogData*>( fileEntry->logData.get() );
 
     // Applied (and any reindex triggered) before returning, so a repaint
     // right after this call already uses the new codec
@@ -1491,6 +1730,35 @@ Result<FileInfo> EngineContext::fileInfo( FileId id ) const
             Error{ ErrorCode::FileNotOpen, "unknown file id: " + std::to_string( id ) } );
     }
     return snapshotInfo( *fileEntry );
+}
+
+Result<bool> EngineContext::isCompositeStaleOnWorker( FileId id ) const
+{
+    const auto fileEntry = findFile( id );
+    if ( !fileEntry || !fileEntry->logData ) {
+        return tl::make_unexpected(
+            Error{ ErrorCode::FileNotOpen, "unknown file id: " + std::to_string( id ) } );
+    }
+    const auto info = snapshotInfo( *fileEntry );
+    if ( !info.composite ) {
+        return tl::make_unexpected(
+            Error{ ErrorCode::InvalidArgument, "file is not a composite document" } );
+    }
+    bool stale = info.composite_stale;
+    if ( !stale ) {
+        for ( const auto& segment : info.segments ) {
+            const auto current = LogData::fingerprintFile( segment.path );
+            if ( !current || segment.fingerprint.empty() || *current != segment.fingerprint ) {
+                stale = true;
+                break;
+            }
+        }
+    }
+    if ( stale && !info.composite_stale ) {
+        UniqueLock lock( fileEntry->fieldsMutex_ );
+        fileEntry->info.composite_stale = true;
+    }
+    return stale;
 }
 
 Result<std::vector<FileInfo>> EngineContext::openFiles() const
@@ -1568,6 +1836,9 @@ Result<SearchId> EngineContext::runSearchOnWorker( FileId id, SearchId searchId,
     }
 
     auto* logData = fileEntry->logData.get();
+    if ( snapshotInfo( *fileEntry ).composite ) {
+        (void)isCompositeStaleOnWorker( id );
+    }
     // The custom deleter posts the destruction back to the executor and holds
     // the LogData alive until the deletion ran
     auto filteredData = wrapFilteredData( logData->getNewFilteredData(), executor,
@@ -1742,6 +2013,7 @@ Result<SearchResult> EngineContext::searchProgress( SearchId id ) const
                                          * static_cast<uint64_t>( entry->progressPercent ) / 100 );
     result.progress
         = std::clamp( static_cast<float>( entry->progressPercent ) / 100.0f, 0.0f, 1.0f );
+    result.composite_stale = snapshotInfo( *fileEntry ).composite_stale;
     return result;
 }
 
@@ -2617,8 +2889,12 @@ std::string EngineContext::saveSession( const std::vector<FileState>& files ) co
         for ( const auto mark : file.marks ) {
             marksArray.push_back( mark );
         }
-        filesArray.push_back( nlohmann::json{
-            { "path", file.path }, { "encoding", file.encoding }, { "marks", marksArray } } );
+        nlohmann::json savedFile{
+            { "path", file.path }, { "encoding", file.encoding }, { "marks", marksArray } };
+        if ( !file.compositePaths.empty() ) {
+            savedFile[ "compositePaths" ] = file.compositePaths;
+        }
+        filesArray.push_back( std::move( savedFile ) );
     }
 
     // The session stores the flat effective rules the core owns; named sets,
@@ -2715,6 +2991,14 @@ EngineContext::restoreSession( const std::string& json )
         FileState file;
         file.path = jsonString( fileObject, "path" );
         file.encoding = jsonString( fileObject, "encoding" );
+        if ( const auto composite = fileObject.find( "compositePaths" );
+             composite != fileObject.end() && composite->is_array() ) {
+            for ( const auto& pathValue : *composite ) {
+                if ( pathValue.is_string() ) {
+                    file.compositePaths.push_back( pathValue.get<std::string>() );
+                }
+            }
+        }
         const auto marksArray = jsonArray( fileObject, "marks" );
         file.marks.reserve( static_cast<size_t>( marksArray.size() ) );
         for ( const auto& markValue : marksArray ) {
@@ -3298,6 +3582,12 @@ Result<std::string> EngineContext::saveSessionOnWorker() const
             FileState file;
             file.path = info.path;
             file.encoding = info.encoding.name;
+            if ( info.composite ) {
+                file.compositePaths.reserve( info.segments.size() );
+                for ( const auto& segment : info.segments ) {
+                    file.compositePaths.push_back( segment.path );
+                }
+            }
             {
                 SharedLock fieldsLock( entry->fieldsMutex_ );
                 file.marks.reserve( entry->marks.size() );

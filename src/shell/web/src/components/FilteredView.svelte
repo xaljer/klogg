@@ -21,8 +21,9 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
   } from '../lib/selection/payload';
   import { sortedIndexAtOrBefore, windowContains } from '../lib/selection/projection-window';
   import { toHtmlColor } from '../lib/highlighters';
-  import type { LineChunk, QuickHighlighterDef } from '../lib/types';
+  import type { FileSegmentInfo, LineChunk, QuickHighlighterDef } from '../lib/types';
   import { LineFlagEvent, LineFlagMark } from '../lib/types';
+  import { segmentOriginLabel } from '../lib/composite';
   import { textCells } from '../lib/viewport-cells';
   import {
     DEFAULT_LINE_HEIGHT,
@@ -62,6 +63,8 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
   export let searchToLine: number | null = null;
   // Line count of the whole file, the fallback end of the search range.
   export let fileTotalLines = 0;
+  // Composite documents only: adds a compact segment-local origin per result.
+  export let segments: FileSegmentInfo[] | null = null;
   // Bumped when the projection's content or identity changes: reload the window.
   export let projectionRevision = 0;
   // Source line the reloaded projection should open at (-1 keeps the window).
@@ -269,7 +272,22 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
     void seekTo(target);
   }
 
-  function rowHeightFor(row: { text: string }, cols = columns): number {
+  // The compact origin tag occupies its own grid column in composite rows.
+  // Reserve enough width for the longest label when estimating wrap height.
+  $: compositeOriginCells =
+    segments?.length
+      ? Math.min(
+          48,
+          Math.max(
+            ...segments.map((segment) =>
+              textCells(segmentOriginLabel(segments, segment.firstLine)),
+            ),
+          ) + 3,
+        )
+      : 0;
+  $: effectiveColumns = Math.max(20, columns - compositeOriginCells);
+
+  function rowHeightFor(row: { text: string }, cols = effectiveColumns): number {
     if (!wrap) {
       return rowHeight;
     }
@@ -278,7 +296,7 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
 
   $: averageRowHeight =
     wrap && rows.length > 0
-      ? rows.reduce((sum, row) => sum + rowHeightFor(row, columns), 0) / rows.length
+      ? rows.reduce((sum, row) => sum + rowHeightFor(row, effectiveColumns), 0) / rows.length
       : rowHeight;
   /**
    * Rows that fit in the pane. A partly visible row does not count: the range
@@ -1465,6 +1483,8 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
         {#each rendered as row, offset (row.num)}
           <div
             class="filtered-row"
+            class:composite={(segments?.length ?? 0) > 0}
+            class:no-num={!showLineNumbers}
             role="option"
             aria-selected={rowIsSelected(selectionSpans, renderStart + offset)}
             aria-setsize={total}
@@ -1477,7 +1497,7 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
             class:selected={rowIsSelected(selectionSpans, renderStart + offset)}
             class:current={selectedLine === row.num}
             style={wrap
-              ? `height:${rowHeightFor(row)}px;line-height:${rowHeight}px`
+              ? `height:${rowHeightFor(row, effectiveColumns)}px;line-height:${rowHeight}px`
               : `height:${rowHeight}px;line-height:${rowHeight}px`}
             on:contextmenu={(event) => openContextMenu(event, renderStart + offset, row)}
             title={$t('filter.lineTitle', { line: row.num + 1 })}
@@ -1488,6 +1508,11 @@ import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../lib/settings';
             </span>
             {#if showLineNumbers}
               <span class="filtered-num">{row.num + 1}</span>
+            {/if}
+            {#if segments?.length}
+              <span class="filtered-origin" title={segmentOriginLabel(segments, row.num)}>
+                {segmentOriginLabel(segments, row.num)}
+              </span>
             {/if}
             <span class="filtered-text">{@html highlight(
                 row.text,

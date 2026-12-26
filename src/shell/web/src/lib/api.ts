@@ -177,6 +177,10 @@ export class ApiClient {
     return this.call<FileInfo>('file.open', params);
   }
 
+  openComposite(paths: string[]): Promise<FileInfo> {
+    return this.call<FileInfo>('file.openComposite', { paths });
+  }
+
   saveTempText(text: string): Promise<{ path: string }> {
     return this.call<{ path: string }>('file.saveTemp', { text });
   }
@@ -219,6 +223,14 @@ export class ApiClient {
 
   reloadFile(fileId: number): Promise<FileInfo> {
     return this.call<FileInfo>('file.reload', { fileId });
+  }
+
+  reloadComposite(fileId: number): Promise<FileInfo> {
+    return this.call<FileInfo>('file.reloadComposite', { fileId });
+  }
+
+  compositeStale(fileId: number): Promise<{ stale: boolean }> {
+    return this.call<{ stale: boolean }>('file.compositeStale', { fileId });
   }
 
   checkFileChanges(fileId: number): Promise<void> {

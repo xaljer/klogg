@@ -2,6 +2,10 @@ export interface SavedTabSession {
   path: string;
   state?: Record<string, unknown>;
   pinned?: boolean;
+  /** Confirmed segment order of a composite document. */
+  composite?: string[];
+  /** Engine fingerprints aligned with `composite`; absent in old sessions. */
+  compositeFingerprints?: string[];
 }
 
 export interface SavedSession {
@@ -44,11 +48,34 @@ export function loadSession(
           !!tab && typeof tab === 'object' && typeof (tab as SavedTabSession).path === 'string',
       )
       .slice(0, 16)
-      .map((tab) => ({
-        path: tab.path,
-        state: tab.state,
-        pinned: tab.pinned === true,
-      }));
+      .map((tab) => {
+        const composite = Array.isArray(tab.composite)
+          ? tab.composite
+              .filter((path): path is string => typeof path === 'string' && path.length > 0)
+              .slice(0, 64)
+          : [];
+        const candidates = Array.isArray(tab.compositeFingerprints)
+          ? tab.compositeFingerprints
+          : [];
+        const compositeFingerprints =
+          composite.length >= 2 &&
+          candidates.length === composite.length &&
+          candidates.every(
+            (fingerprint): fingerprint is string =>
+              typeof fingerprint === 'string' &&
+              fingerprint.length > 0 &&
+              fingerprint.length <= 256,
+          )
+            ? [...candidates]
+            : undefined;
+        return {
+          path: tab.path,
+          state: tab.state,
+          pinned: tab.pinned === true,
+          ...(composite.length >= 2 ? { composite } : {}),
+          ...(compositeFingerprints ? { compositeFingerprints } : {}),
+        };
+      });
     return { tabs, activeIndex: Number(parsed.activeIndex) || 0 };
   } catch {
     return null;

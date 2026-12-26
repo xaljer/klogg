@@ -89,6 +89,16 @@ public:
     Result<FileInfo> openFileSync( const std::string& path,
                                    const std::optional<std::string>& encoding = {},
                                    bool allowMissing = false );
+    // Opens an ordered, read-only snapshot of several local files as one
+    // logical document. Segment contents are indexed independently and never
+    // copied or concatenated on disk. Global line numbers are the sum of the
+    // preceding segment line counts. At most 64 paths are accepted.
+    Result<FileInfo> openCompositeSync( const std::vector<std::string>& paths );
+    // Builds a replacement snapshot, then swaps out the old entry under the
+    // same ownership right. Returns a new FileId; the old id becomes invalid.
+    // Unchanged segments reuse their existing indexed snapshots. On failure
+    // the old snapshot remains open and usable.
+    Result<FileInfo> reloadCompositeSync( FileId id );
     // The entry is created synchronously (file attached, indexing started) so
     // the returned FileId is usable right away; onDone still fires on the
     // worker thread when indexing completes. A synchronous error (missing
@@ -122,6 +132,10 @@ public:
     // incremental (append-only) reindex when needed. Returns without waiting;
     // a completed reindex surfaces as "file.reindexed".
     Result<void> checkFileChanges( FileId id );
+    // True once any segment of a composite document differs in size or
+    // modification time from the snapshot cached at open time. Single-file
+    // ids are rejected.
+    Result<bool> compositeIsStale( FileId id ) const;
 
     // Extend a completed search to a newer end line, scanning only the new
     // range. The caller must use the same pattern/flags as the original

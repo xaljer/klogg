@@ -134,12 +134,12 @@ public:
     // Add a mark at the given line
     void addMark( LineNumber line );
     // Add a batch of marks: the marks bitmap is merged once and the
-    // combination arrays are rebuilt once at the end, instead of once per
+    // derived projections are invalidated once at the end, instead of once per
     // mark. Lines outside the file are rejected exactly like in addMark.
     void addMarks( const std::vector<LineNumber>& lines );
     // Remove a batch of marks, the symmetric twin of addMarks: one bulk maximum
     // decides whether the cached longest mark may have gone away and the
-    // combination arrays are rebuilt once instead of once per line.
+    // derived projections are invalidated once instead of once per line.
     void removeMarks( const std::vector<LineNumber>& lines );
     // Get the first mark after the line passed
     OptionalLineNumber getMarkAfter( LineNumber line ) const;
@@ -159,8 +159,8 @@ public:
     // Add an event at the given line
     void addEvent( LineNumber line );
     // Add a batch of events: bulk merge of the events bitmap plus one batch
-    // read for the max length, with the combination arrays rebuilt once at
-    // the end instead of once per event
+    // read for the max length, with the derived projections invalidated once
+    // at the end instead of once per event
     void addEvents( const std::vector<LineNumber>& lines );
     // Delete the event present on the passed line
     void deleteEvent( LineNumber line );
@@ -279,12 +279,18 @@ private:
     // Caller must hold dataMutex_ (shared or unique).
     bool isLineMatched( LineNumber lineNumber ) const;
     // Semantic visibility union before context expansion. Caller must hold
-    // dataMutex_.
+    // dataMutex_. The returned bitmap may be a base bitmap or a lazily built
+    // shared projection; the caller must keep the data lock until it is done.
     const SearchResultArray& visibleResultArrayUnlocked() const;
+    // Visible results plus context rows. Lazily built and cached separately
+    // from visibleResultArrayUnlocked(); same locking contract as above.
+    const SearchResultArray& displayResultArrayUnlocked() const;
     bool hasContextProjectionUnlocked() const;
     void rebuildContextLinesUnlocked();
     void addContextAroundMatchesUnlocked( const SearchResultArray& matches );
-    void refreshDisplayResultUnlocked();
+    // Caller must hold dataMutex_ unique. Drops the derived projections while
+    // keeping the semantic match/mark/event/context bitmaps.
+    void invalidateDerivedResultsUnlocked();
     // Returns wheither the passed line has a mark on it.
     // Caller must hold dataMutex_ (shared or unique).
     bool isLineMarked( LineNumber line ) const;
@@ -293,27 +299,31 @@ private:
     // Caller must hold dataMutex_ (shared or unique).
     LineType lineTypeByLineUnlocked( LineNumber lineNumber ) const;
 
-    // Guards the result array family below (the seven roaring bitmaps, the
-    // three max lengths and visibility_): writers (search progress commits,
-    // marks/events mirroring, visibility flips - all on the session executor)
-    // take a unique lock, readers on arbitrary API consumer threads take a
-    // shared one. Never call listeners or source LogData reads that can
-    // re-enter this object while holding it unique.
+    // Guards the semantic result bitmaps, max lengths and visibility_: writers
+    // (search progress commits, marks/events mirroring, visibility flips) take
+    // a unique lock, readers on arbitrary API consumer threads take a shared
+    // one. Never call listeners or source LogData reads that can re-enter this
+    // object while holding it unique.
     mutable SharedMutex dataMutex_;
 
-    // List of the matching line numbers
+    // Semantic bitmaps. These are the only long-lived result sets; visibility
+    // unions are materialized lazily below instead of keeping every possible
+    // combination as another full copy.
     SearchResultArray matching_lines_;
     SearchResultArray marks_;
-    SearchResultArray marks_and_matches_;
     SearchResultArray events_;
-    SearchResultArray events_and_matches_;
-    SearchResultArray events_and_marks_;
-    SearchResultArray events_and_marks_and_matches_;
-
-    // Derived display projection. Semantic match/mark/event arrays above never
-    // include context rows. Only populated while a context window is active.
+    // Semantic context bitmap. Match/mark/event arrays above never include
+    // context rows.
     SearchResultArray context_lines_;
-    SearchResultArray display_results_;
+
+    // Lazily materialized projections, guarded by derivedResultsMutex_. They
+    // are invalidated by every semantic change and by visibility/context
+    // changes. dataMutex_ keeps them stable while a reader uses a reference.
+    mutable Mutex derivedResultsMutex_;
+    mutable bool visibleResultsValid_ = false;
+    mutable SearchResultArray visibleResultsCache_;
+    mutable bool displayResultsValid_ = false;
+    mutable SearchResultArray displayResultsCache_;
     uint32_t contextLinesBefore_ = 0;
     uint32_t contextLinesAfter_ = 0;
     mutable LineLength maxLengthContext_ = 0_length;
@@ -415,11 +425,6 @@ private:
     // update maxLengthEvents_ when an Event was changed; caller holds
     // dataMutex_ unique
     void updateMaxLengthEvents( OptionalLineNumber added_line, OptionalLineNumber removed_line );
-
-    // Rebuild the combination arrays derived from the marks or events bitmap;
-    // caller holds dataMutex_ unique
-    void rebuildMarkCombinationArrays();
-    void rebuildEventCombinationArrays();
 
     // Longest source line among the passed lines, with the line lengths read
     // as one batch instead of one file round per line. Lines outside the file

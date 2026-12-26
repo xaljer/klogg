@@ -129,6 +129,10 @@ PartialSearchResults filterLines( const PatternMatcher& matcher,
 SearchResults SearchData::takeCurrentResults() const
 {
     UniqueLock lock( dataMutex_ );
+    // Dense result ranges are common for filters such as "all lines from this
+    // logger". Compact them before handing the batch to the owner: the raw
+    // accumulation uses bitmap containers until told otherwise.
+    newMatches_.runOptimize();
     return SearchResults{ std::exchange( newMatches_, {} ), maxLength_, nbLinesProcessed_ };
 }
 

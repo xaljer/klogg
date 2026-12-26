@@ -287,3 +287,101 @@ SCENARIO( "LogFilteredData visibility projection uses independent A/B/C caches",
     filteredData->setVisibility( V::Marks | V::Matches | V::Events );
     REQUIRE( filteredData->getNbLine() == 4_lcount );
 }
+
+SCENARIO( "LogFilteredData lazily derived visibility stays correct after mutations",
+          "[event][regression]" )
+{
+    auto loaded = createLoadedLogFile(
+        { "A0", "B1", "A2", "B3", "A4", "C5" } );
+    auto filteredData = loaded.logData->getNewFilteredData();
+
+    std::vector<SearchProgressCall> matchesCalls;
+    filteredData->addMatchesSearchProgressedListener(
+        [ &matchesCalls ]( LinesCount nbMatches, int progress, LineNumber initialLine ) {
+            matchesCalls.emplace_back( nbMatches, progress, initialLine );
+        } );
+    filteredData->runSearch( RegularExpressionPattern( "A", false, false, false, false ) );
+    REQUIRE( waitForSearchCompletion( *loaded.tasks, matchesCalls ) );
+
+    std::vector<SearchProgressCall> eventsCalls;
+    filteredData->addEventsSearchProgressedListener(
+        [ &eventsCalls ]( LinesCount nbEvents, int progress, LineNumber initialLine ) {
+            eventsCalls.emplace_back( nbEvents, progress, initialLine );
+        } );
+    filteredData->runSearchIntoArray(
+        RegularExpressionPattern( "B", false, false, false, false ),
+        LogFilteredData::SearchOutputArray::Events );
+    REQUIRE( waitForSearchCompletion( *loaded.tasks, eventsCalls ) );
+    filteredData->addMarks( { 2_lnum, 3_lnum, 5_lnum } );
+
+    const auto projectedLines = [ &filteredData ]() {
+        std::vector<LineNumber> lines;
+        for ( uint64_t index = 0; index < filteredData->getNbLine().get(); ++index ) {
+            lines.push_back( filteredData->getMatchingLineNumber( LineNumber( index ) ) );
+        }
+        return lines;
+    };
+
+    using V = LogFilteredData::VisibilityFlags;
+    filteredData->setVisibility( V::Matches );
+    REQUIRE( projectedLines() == std::vector<LineNumber>{ 0_lnum, 2_lnum, 4_lnum } );
+    filteredData->setVisibility( V::Marks );
+    REQUIRE( projectedLines() == std::vector<LineNumber>{ 2_lnum, 3_lnum, 5_lnum } );
+    filteredData->setVisibility( V::Events );
+    REQUIRE( projectedLines() == std::vector<LineNumber>{ 1_lnum, 3_lnum } );
+    filteredData->setVisibility( V::Marks | V::Events );
+    REQUIRE( projectedLines() == std::vector<LineNumber>{ 1_lnum, 2_lnum, 3_lnum, 5_lnum } );
+    filteredData->setVisibility( V::Matches | V::Events );
+    REQUIRE( projectedLines() == std::vector<LineNumber>{ 0_lnum, 1_lnum, 2_lnum, 3_lnum, 4_lnum } );
+    filteredData->setVisibility( V::Marks | V::Matches | V::Events );
+    REQUIRE( projectedLines()
+             == std::vector<LineNumber>{ 0_lnum, 1_lnum, 2_lnum, 3_lnum, 4_lnum, 5_lnum } );
+    // The second read is served by the lazy cache.
+    REQUIRE( projectedLines().size() == 6 );
+
+    filteredData->removeMarks( { 5_lnum } );
+    REQUIRE( projectedLines()
+             == std::vector<LineNumber>{ 0_lnum, 1_lnum, 2_lnum, 3_lnum, 4_lnum } );
+    filteredData->addEvent( 5_lnum );
+    REQUIRE( projectedLines()
+             == std::vector<LineNumber>{ 0_lnum, 1_lnum, 2_lnum, 3_lnum, 4_lnum, 5_lnum } );
+    filteredData->clearEvents();
+    REQUIRE( projectedLines()
+             == std::vector<LineNumber>{ 0_lnum, 2_lnum, 3_lnum, 4_lnum } );
+
+    std::vector<SearchProgressCall> secondMatchesCalls;
+    filteredData->addMatchesSearchProgressedListener(
+        [ &secondMatchesCalls ]( LinesCount nbMatches, int progress, LineNumber initialLine ) {
+            secondMatchesCalls.emplace_back( nbMatches, progress, initialLine );
+        } );
+    filteredData->runSearch( RegularExpressionPattern( "C", false, false, false, false ) );
+    REQUIRE( waitForSearchCompletion( *loaded.tasks, secondMatchesCalls ) );
+    REQUIRE( projectedLines() == std::vector<LineNumber>{ 2_lnum, 3_lnum, 5_lnum } );
+
+    filteredData->setVisibility( V::Matches );
+    filteredData->setContextLines( 1, 1 );
+    REQUIRE( projectedLines() == std::vector<LineNumber>{ 4_lnum, 5_lnum } );
+    REQUIRE( filteredData->getNbMatches() == 1_lcount );
+    filteredData->setContextLines( 0, 0 );
+    REQUIRE( projectedLines() == std::vector<LineNumber>{ 5_lnum } );
+}
+
+SCENARIO( "SearchData run-optimizes dense result batches before publishing",
+          "[event][regression]" )
+{
+    SearchResultArray raw;
+    for ( uint64_t line = 0; line < 1000000; ++line ) {
+        raw.add( line );
+    }
+    const auto rawBytes = raw.getSizeInBytes( false );
+
+    SearchData data;
+    data.addAll( LineLength( 8 ), raw, LinesCount( raw.cardinality() ),
+                 LinesCount( raw.cardinality() ) );
+    const auto published = data.takeCurrentResults();
+
+    REQUIRE( published.newMatches.cardinality() == raw.cardinality() );
+    REQUIRE( published.newMatches.contains( uint64_t{ 0 } ) );
+    REQUIRE( published.newMatches.contains( uint64_t{ 999999 } ) );
+    REQUIRE( published.newMatches.getSizeInBytes( false ) < rawBytes / 4 );
+}

@@ -172,9 +172,6 @@ void LogFilteredData::runSearchIntoArray( const RegularExpressionPattern& regExp
             // Event searches rebuild Events independently from Matches.
             events_ = {};
             maxLengthEvents_ = 0_length;
-            events_and_matches_ = matching_lines_;
-            events_and_marks_ = marks_;
-            events_and_marks_and_matches_ = marks_and_matches_;
         }
 
         searchState.key = makeCacheKey( regExp, startLine, endLine );
@@ -189,15 +186,12 @@ void LogFilteredData::runSearchIntoArray( const RegularExpressionPattern& regExp
                 shouldRunSearch = false;
                 matching_lines_ = cachedResults->second.matching_lines;
                 maxLength_ = cachedResults->second.maxLength;
-                marks_and_matches_ = matching_lines_ | marks_;
-                events_and_matches_ = matching_lines_ | events_;
-                events_and_marks_and_matches_ = marks_and_matches_ | events_;
                 cachedResultCount = LinesCount( matching_lines_.cardinality() );
                 rebuildContextLinesUnlocked();
             }
         }
 
-        refreshDisplayResultUnlocked();
+        invalidateDerivedResultsUnlocked();
     }
 
     if ( !shouldRunSearch ) {
@@ -248,11 +242,6 @@ void LogFilteredData::clearSearchUnlocked()
 
     activeSearchOutputArray_ = SearchOutputArray::Matches;
     matching_lines_ = {};
-    marks_and_matches_ = marks_;
-
-    // Update events combination arrays
-    events_and_matches_ = events_;
-    events_and_marks_and_matches_ = events_and_marks_;
 
     maxLength_ = 0_length;
     matchesSearchState_.processed = 0_lcount;
@@ -260,7 +249,7 @@ void LogFilteredData::clearSearchUnlocked()
     context_lines_ = {};
     maxLengthContext_ = 0_length;
     maxLengthContextValid_ = false;
-    refreshDisplayResultUnlocked();
+    invalidateDerivedResultsUnlocked();
 }
 
 void LogFilteredData::clearSearch( bool dropCache )
@@ -363,7 +352,7 @@ void LogFilteredData::setContextLines( uint32_t before, uint32_t after )
     maxLengthContext_ = 0_length;
     maxLengthContextValid_ = false;
     rebuildContextLinesUnlocked();
-    refreshDisplayResultUnlocked();
+    invalidateDerivedResultsUnlocked();
 }
 
 uint32_t LogFilteredData::contextLinesBefore() const
@@ -380,28 +369,87 @@ uint32_t LogFilteredData::contextLinesAfter() const
 
 const SearchResultArray& LogFilteredData::visibleResultArrayUnlocked() const
 {
-    if ( visibility_.testFlag( VisibilityFlags::Events ) ) {
-        if ( visibility_.testFlag( VisibilityFlags::Marks )
-             && visibility_.testFlag( VisibilityFlags::Matches ) ) {
-            return events_and_marks_and_matches_;
+    const bool showsMatches = visibility_.testFlag( VisibilityFlags::Matches );
+    const bool showsMarks = visibility_.testFlag( VisibilityFlags::Marks );
+    const bool showsEvents = visibility_.testFlag( VisibilityFlags::Events );
+
+    const SearchResultArray* onlySource = nullptr;
+    int sourceCount = 0;
+    const auto collectSource = [ & ]( bool shown, const SearchResultArray& source ) {
+        if ( shown && !source.isEmpty() ) {
+            onlySource = &source;
+            ++sourceCount;
         }
-        if ( visibility_.testFlag( VisibilityFlags::Marks ) ) {
-            return events_and_marks_;
-        }
-        if ( visibility_.testFlag( VisibilityFlags::Matches ) ) {
-            return events_and_matches_;
-        }
-        return events_;
+    };
+    collectSource( showsMatches, matching_lines_ );
+    collectSource( showsMarks, marks_ );
+    collectSource( showsEvents, events_ );
+    if ( sourceCount == 1 ) {
+        return *onlySource;
     }
 
-    if ( visibility_.testFlag( VisibilityFlags::Marks )
-         && visibility_.testFlag( VisibilityFlags::Matches ) ) {
-        return marks_and_matches_;
+    ScopedLock lock( derivedResultsMutex_ );
+    if ( !visibleResultsValid_ ) {
+        SearchResultArray visible;
+        if ( showsMatches ) {
+            visible = matching_lines_;
+        }
+        if ( showsMarks ) {
+            visible |= marks_;
+        }
+        if ( showsEvents ) {
+            visible |= events_;
+        }
+        visible.runOptimize();
+        visibleResultsCache_ = std::move( visible );
+        visibleResultsValid_ = true;
     }
-    if ( visibility_.testFlag( VisibilityFlags::Matches ) ) {
-        return matching_lines_;
+    return visibleResultsCache_;
+}
+
+const SearchResultArray& LogFilteredData::displayResultArrayUnlocked() const
+{
+    if ( !hasContextProjectionUnlocked() || context_lines_.isEmpty() ) {
+        return visibleResultArrayUnlocked();
     }
-    return marks_;
+
+    const bool showsMatches = visibility_.testFlag( VisibilityFlags::Matches );
+    const bool showsMarks = visibility_.testFlag( VisibilityFlags::Marks );
+    const bool showsEvents = visibility_.testFlag( VisibilityFlags::Events );
+
+    const SearchResultArray* onlySource = &context_lines_;
+    int sourceCount = 1;
+    const auto collectSource = [ & ]( bool shown, const SearchResultArray& source ) {
+        if ( shown && !source.isEmpty() ) {
+            onlySource = &source;
+            ++sourceCount;
+        }
+    };
+    collectSource( showsMatches, matching_lines_ );
+    collectSource( showsMarks, marks_ );
+    collectSource( showsEvents, events_ );
+    if ( sourceCount == 1 ) {
+        return *onlySource;
+    }
+
+    ScopedLock lock( derivedResultsMutex_ );
+    if ( !displayResultsValid_ ) {
+        SearchResultArray displayed;
+        if ( showsMatches ) {
+            displayed = matching_lines_;
+        }
+        if ( showsMarks ) {
+            displayed |= marks_;
+        }
+        if ( showsEvents ) {
+            displayed |= events_;
+        }
+        displayed |= context_lines_;
+        displayed.runOptimize();
+        displayResultsCache_ = std::move( displayed );
+        displayResultsValid_ = true;
+    }
+    return displayResultsCache_;
 }
 
 bool LogFilteredData::hasContextProjectionUnlocked() const
@@ -461,18 +509,22 @@ void LogFilteredData::rebuildContextLinesUnlocked()
 {
     context_lines_ = {};
     addContextAroundMatchesUnlocked( matching_lines_ );
+    context_lines_.runOptimize();
     maxLengthContext_ = 0_length;
     maxLengthContextValid_ = false;
 }
 
-void LogFilteredData::refreshDisplayResultUnlocked()
+void LogFilteredData::invalidateDerivedResultsUnlocked()
 {
-    if ( !hasContextProjectionUnlocked() ) {
-        display_results_ = {};
-        return;
+    ScopedLock lock( derivedResultsMutex_ );
+    if ( visibleResultsValid_ ) {
+        visibleResultsCache_ = {};
+        visibleResultsValid_ = false;
     }
-    display_results_ = visibleResultArrayUnlocked();
-    display_results_ |= context_lines_;
+    if ( displayResultsValid_ ) {
+        displayResultsCache_ = {};
+        displayResultsValid_ = false;
+    }
 }
 
 void LogFilteredData::iterateOverLines( const std::function<void( LineNumber )>& callback ) const
@@ -531,7 +583,7 @@ void LogFilteredData::addMarks( const std::vector<LineNumber>& lines )
     }
 
     maxLengthMarks_ = std::max( maxLengthMarks_, addedMaxLength );
-    rebuildMarkCombinationArrays();
+    invalidateDerivedResultsUnlocked();
 }
 
 void LogFilteredData::removeMarks( const std::vector<LineNumber>& lines )
@@ -550,7 +602,7 @@ void LogFilteredData::removeMarks( const std::vector<LineNumber>& lines )
     if ( removedMaxLength >= maxLengthMarks_ ) {
         recomputeMaxLengthMarks();
     }
-    rebuildMarkCombinationArrays();
+    invalidateDerivedResultsUnlocked();
 }
 
 bool LogFilteredData::isLineMarked( LineNumber line ) const
@@ -600,7 +652,7 @@ void LogFilteredData::deleteMark( LineNumber line )
 void LogFilteredData::updateMaxLengthMarks( OptionalLineNumber added_line,
                                             OptionalLineNumber removed_line )
 {
-    rebuildMarkCombinationArrays();
+    invalidateDerivedResultsUnlocked();
 
     if ( added_line.has_value() ) {
         maxLengthMarks_ = std::max( maxLengthMarks_, sourceLogData_->getLineLength( *added_line ) );
@@ -633,12 +685,7 @@ void LogFilteredData::clearMarks()
     UniqueLock lock( dataMutex_ );
     marks_ = {};
     maxLengthMarks_ = 0_length;
-
-    // Update combination arrays
-    marks_and_matches_ = matching_lines_;
-    events_and_marks_ = events_;
-    events_and_marks_and_matches_ = events_and_matches_;
-    refreshDisplayResultUnlocked();
+    invalidateDerivedResultsUnlocked();
 }
 
 std::vector<LineNumber> LogFilteredData::getMarks() const
@@ -658,7 +705,7 @@ std::vector<LineNumber> LogFilteredData::getMarks() const
 void LogFilteredData::updateMaxLengthEvents( OptionalLineNumber added_line,
                                              OptionalLineNumber removed_line )
 {
-    rebuildEventCombinationArrays();
+    invalidateDerivedResultsUnlocked();
 
     if ( added_line.has_value() ) {
         maxLengthEvents_ = std::max( maxLengthEvents_, sourceLogData_->getLineLength( *added_line ) );
@@ -686,12 +733,7 @@ void LogFilteredData::clearEvents()
     UniqueLock lock( dataMutex_ );
     events_ = {};
     maxLengthEvents_ = 0_length;
-
-    // Update combination arrays
-    events_and_matches_ = matching_lines_;
-    events_and_marks_ = marks_;
-    events_and_marks_and_matches_ = marks_and_matches_;
-    refreshDisplayResultUnlocked();
+    invalidateDerivedResultsUnlocked();
 }
 
 std::vector<LineNumber> LogFilteredData::getEvents() const
@@ -736,23 +778,7 @@ void LogFilteredData::addEvents( const std::vector<LineNumber>& lines )
     }
 
     maxLengthEvents_ = std::max( maxLengthEvents_, addedMaxLength );
-    rebuildEventCombinationArrays();
-}
-
-void LogFilteredData::rebuildMarkCombinationArrays()
-{
-    marks_and_matches_ = matching_lines_ | marks_;
-    events_and_marks_ = marks_ | events_;
-    events_and_marks_and_matches_ = marks_and_matches_ | events_;
-    refreshDisplayResultUnlocked();
-}
-
-void LogFilteredData::rebuildEventCombinationArrays()
-{
-    events_and_matches_ = matching_lines_ | events_;
-    events_and_marks_ = marks_ | events_;
-    events_and_marks_and_matches_ = marks_and_matches_ | events_;
-    refreshDisplayResultUnlocked();
+    invalidateDerivedResultsUnlocked();
 }
 
 // One file session and decoder serve a whole block of lines; blocks bound the
@@ -821,7 +847,7 @@ void LogFilteredData::setVisibility( Visibility visi )
 {
     UniqueLock lock( dataMutex_ );
     visibility_ = visi;
-    refreshDisplayResultUnlocked();
+    invalidateDerivedResultsUnlocked();
 }
 
 LogFilteredData::Visibility LogFilteredData::visibility() const
@@ -971,22 +997,26 @@ void LogFilteredData::handleSearchProgressed( LinesCount nbMatches, int progress
     {
         UniqueLock lock( dataMutex_ );
 
+        SearchResultArray* producedResults = nullptr;
         if ( activeSearchOutputArray_ == SearchOutputArray::Matches ) {
             matching_lines_ |= searchResults.newMatches;
-            marks_and_matches_ |= searchResults.newMatches;
+            producedResults = &matching_lines_;
             maxLength_ = std::max( maxLength_, searchResults.maxLength );
             addContextAroundMatchesUnlocked( searchResults.newMatches );
         }
         else {
             events_ |= searchResults.newMatches;
+            producedResults = &events_;
             maxLengthEvents_ = searchResults.maxLength;
-            events_and_marks_ = marks_ | events_;
         }
 
-        // Update combination arrays in both modes
-        events_and_matches_ = matching_lines_ | events_;
-        events_and_marks_and_matches_ = marks_and_matches_ | events_;
-        refreshDisplayResultUnlocked();
+        if ( progress == 100 ) {
+            producedResults->runOptimize();
+            if ( producedResults == &matching_lines_ ) {
+                context_lines_.runOptimize();
+            }
+        }
+        invalidateDerivedResultsUnlocked();
 
         auto& searchState = ( activeSearchOutputArray_ == SearchOutputArray::Matches )
                                 ? matchesSearchState_
@@ -999,10 +1029,11 @@ void LogFilteredData::handleSearchProgressed( LinesCount nbMatches, int progress
         }
 
         if ( progress == 100 ) {
+            const auto& visibleResults = currentResultArray();
             LOG_INFO << "Matches size "
                      << readableSize( matching_lines_.getSizeInBytes( false ) ) << ", marks size "
                      << readableSize( marks_.getSizeInBytes( false ) ) << ", union size "
-                     << readableSize( marks_and_matches_.getSizeInBytes( false ) );
+                     << readableSize( visibleResults.getSizeInBytes( false ) );
         }
     }
 
@@ -1052,7 +1083,8 @@ LineNumber LogFilteredData::findLogDataLine( LineNumber index ) const
 
 const SearchResultArray& LogFilteredData::currentResultArray() const
 {
-    return hasContextProjectionUnlocked() ? display_results_ : visibleResultArrayUnlocked();
+    return hasContextProjectionUnlocked() ? displayResultArrayUnlocked()
+                                          : visibleResultArrayUnlocked();
 }
 
 LineNumber LogFilteredData::findFilteredLine( LineNumber lineNum ) const

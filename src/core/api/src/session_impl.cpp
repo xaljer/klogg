@@ -2819,7 +2819,9 @@ EngineContext::PaintHighlightState EngineContext::paintHighlightState() const
     // capture-count cache that matchLine would otherwise write on the reader's
     // thread.
     state.activeSet.compile();
-    for ( const auto& rule : state.activeSet.highlighters() ) {
+    // The const accessor must be used here: the mutable overload resets
+    // compiledExpression_ and would send the paint threads into compile().
+    for ( const auto& rule : std::as_const( state.activeSet ).highlighters() ) {
         rule.compile();
         klogg::vector<HighlightedMatch> warmUp;
         rule.matchLine( std::string_view{}, warmUp );

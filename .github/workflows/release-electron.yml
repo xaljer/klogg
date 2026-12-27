@@ -1,76 +1,145 @@
 name: "Release Electron"
 
-# Manual only: publishes the Electron shell products from the last successful
-# Web and Electron CI run. The Qt packages are released by ci-release.yml.
+# Manual: publishes one Web and Electron CI run as its own Electron release.
+# The tag carries the app version and the built commit, so every release is a
+# new entry on the Releases page instead of overwriting assets in the old
+# continuous-win / continuous-linux channels.
 on:
   workflow_dispatch:
+    inputs:
+      run-id:
+        description: "Web and Electron CI run ID (empty: latest successful run on master)"
+        required: false
+        type: string
 
 jobs:
   release:
     runs-on: ubuntu-22.04
     permissions:
+      actions: read
       contents: write
     steps:
-      # gh resolves the repository from the git remote, so a checkout is
-      # required even though nothing is built here.
       - uses: actions/checkout@v4
+
+      - name: Resolve source CI run
+        id: source
+        uses: actions/github-script@v7
+        env:
+          SOURCE_RUN_ID: ${{ inputs.run-id }}
+        with:
+          script: |
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const requested = (process.env.SOURCE_RUN_ID || '').trim();
+
+            let run;
+            if (requested) {
+              if (!/^\d+$/.test(requested)) {
+                throw new Error(`invalid run id: ${requested}`);
+              }
+              run = (await github.rest.actions.getWorkflowRun({
+                owner, repo, run_id: Number(requested),
+              })).data;
+            } else {
+              const runs = (await github.rest.actions.listWorkflowRuns({
+                owner, repo, workflow_id: 'desktop-ci.yml', branch: 'master',
+                status: 'success', per_page: 1,
+              })).data.workflow_runs;
+              run = runs[0];
+            }
+
+            if (!run) {
+              throw new Error('no successful Web and Electron CI run found');
+            }
+            if (run.path !== '.github/workflows/desktop-ci.yml') {
+              throw new Error(`run ${run.id} is not a Web and Electron CI run: ${run.path}`);
+            }
+            if (run.status !== 'completed' || run.conclusion !== 'success') {
+              throw new Error(`run ${run.id} is ${run.status}/${run.conclusion}`);
+            }
+
+            // Use the version from the built commit, not this workflow's
+            // checkout: the latest successful run can be older than master.
+            const versionFile = (await github.rest.repos.getContent({
+              owner, repo, path: 'build/version.cmake', ref: run.head_sha,
+            })).data;
+            const versionText = Buffer.from(versionFile.content, 'base64').toString('utf8');
+            const version = versionText.match(/set\(KLOGG_APP_VERSION\s+"([^"]+)"\)/)?.[1];
+            if (!version) {
+              throw new Error(`KLOGG_APP_VERSION not found at ${run.head_sha}`);
+            }
+
+            const shortSha = run.head_sha.slice(0, 7);
+            core.setOutput('run_id', String(run.id));
+            core.setOutput('run_url', run.html_url);
+            core.setOutput('head_sha', run.head_sha);
+            core.setOutput('short_sha', shortSha);
+            core.setOutput('version', version);
+            core.setOutput('tag', `electron-${version}-${shortSha}`);
+            core.setOutput('title', `Klogg Electron ${version} (${shortSha})`);
 
       - name: Download Electron installer
         uses: dawidd6/action-download-artifact@v6
         with:
-          workflow: desktop-ci.yml
-          workflow_conclusion: success
+          run_id: ${{ steps.source.outputs.run_id }}
           name: klogg-electron-installer-x64
-          search_artifacts: true
           path: electron-packages
 
       - name: Download Electron portable package
         continue-on-error: true
         uses: dawidd6/action-download-artifact@v6
         with:
-          workflow: desktop-ci.yml
-          workflow_conclusion: success
+          run_id: ${{ steps.source.outputs.run_id }}
           name: klogg-electron-portable-x64
-          search_artifacts: true
           path: electron-packages
 
       - name: Download Electron AppImage (22.04)
         uses: dawidd6/action-download-artifact@v6
         with:
-          workflow: desktop-ci.yml
-          workflow_conclusion: success
+          run_id: ${{ steps.source.outputs.run_id }}
           name: klogg-electron-appimage-jammy
-          search_artifacts: true
-          path: electron-appimages
+          path: electron-appimages/jammy
 
       - name: Download Electron AppImage (26.04)
         uses: dawidd6/action-download-artifact@v6
         with:
-          workflow: desktop-ci.yml
-          workflow_conclusion: success
+          run_id: ${{ steps.source.outputs.run_id }}
           name: klogg-electron-appimage-2604
-          search_artifacts: true
-          path: electron-appimages
+          path: electron-appimages/2604
 
       - name: Display downloaded files
-        run: ls -l electron-packages electron-appimages
+        run: ls -l electron-packages electron-appimages/jammy electron-appimages/2604
 
-      # gh replaces the third-party release action: no Node action, no
-      # repo_token input, and assets are overwritten by name.
-      - name: Publish Electron for Windows
+      - name: Publish Electron release
         env:
           GH_TOKEN: ${{ secrets.KLOGG_GITHUB_TOKEN || github.token }}
+          TAG: ${{ steps.source.outputs.tag }}
+          TITLE: ${{ steps.source.outputs.title }}
+          VERSION: ${{ steps.source.outputs.version }}
+          SHORT_SHA: ${{ steps.source.outputs.short_sha }}
+          HEAD_SHA: ${{ steps.source.outputs.head_sha }}
+          RUN_URL: ${{ steps.source.outputs.run_url }}
         run: |
-          tag=continuous-win
-          gh release view "$tag" >/dev/null 2>&1 \
-            || gh release create "$tag" --prerelease --title "$tag" --notes "continuous Windows build"
-          gh release upload "$tag" electron-packages/* --clobber
+          set -euo pipefail
+          shopt -s nullglob
+          for distro in jammy 2604; do
+            files=( "electron-appimages/$distro"/*.AppImage )
+            if [ "${#files[@]}" -ne 1 ]; then
+              echo "expected one AppImage in electron-appimages/$distro, found ${#files[@]}" >&2
+              exit 1
+            fi
+            # Both matrix jobs name the AppImage identically; keep the distro
+            # in the asset name so one does not replace the other.
+            mv "${files[0]}" "electron-appimages/klogg-electron-${VERSION}-${SHORT_SHA}-${distro}-x86_64.AppImage"
+          done
 
-      - name: Publish Electron for Linux
-        env:
-          GH_TOKEN: ${{ secrets.KLOGG_GITHUB_TOKEN || github.token }}
-        run: |
-          tag=continuous-linux
-          gh release view "$tag" >/dev/null 2>&1 \
-            || gh release create "$tag" --prerelease --title "$tag" --notes "continuous Linux build"
-          gh release upload "$tag" electron-appimages/* --clobber
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; updating its assets"
+          else
+            gh release create "$TAG" \
+              --target "$HEAD_SHA" \
+              --prerelease \
+              --title "$TITLE" \
+              --notes "Electron desktop packages built from commit ${HEAD_SHA}. Source: ${RUN_URL}"
+          fi
+          gh release upload "$TAG" electron-packages/* electron-appimages/*.AppImage --clobber

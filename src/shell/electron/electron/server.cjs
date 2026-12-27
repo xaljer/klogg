@@ -39,6 +39,7 @@ function buildServerArgs({
   port = 0,
   token = '',
   tempDir = '',
+  userDataDir = '',
 }) {
   const args = [
     '--port',
@@ -51,6 +52,9 @@ function buildServerArgs({
   }
   if (tempDir) {
     args.push('--temp-dir', String(tempDir));
+  }
+  if (userDataDir) {
+    args.push('--user-data', String(userDataDir));
   }
   args.push('--web-root', String(webRoot));
   return args;

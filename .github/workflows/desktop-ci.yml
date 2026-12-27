@@ -145,8 +145,8 @@ jobs:
           -DKLOGG_USE_SENTRY=OFF
           -DCPM_SOURCE_CACHE=${{ github.workspace }}/.cpm_cache
 
-      - name: Build Qt-free server
-        run: cmake --build out/server --target klogg_server --parallel 2
+      - name: Build Qt-free server and portable launcher
+        run: cmake --build out/server --target klogg_server klogg_launcher --parallel 2
 
       - name: Web live-growth and filtered-scroll tests
         run: >
@@ -198,6 +198,10 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
           ELECTRON_MIRROR: "https://cdn.npmmirror.com/binaries/electron/"
           ELECTRON_BUILDER_BINARIES_MIRROR: "https://cdn.npmmirror.com/binaries/electron-builder-binaries/"
+
+      - name: Verify portable layout
+        run: npm run verify:portable
+        working-directory: src/shell/electron
 
       - name: Upload installer
         uses: actions/upload-artifact@v4

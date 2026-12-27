@@ -62,7 +62,7 @@ root). They all drive `CMakePresets.json`, and every build tree lands under `out
 | `build\core.cmd` | Build only the Qt-free core (engine + Core API), the HTTP server and their tests. |
 | `build\core-clang.cmd` | Compile that core with clang-cl instead of MSVC (needs LLVM on `PATH`). |
 | `build\all.cmd` | Build the Qt GUI, the HTTP server and all test suites. |
-| `build\pack-unpacked.cmd` | Build the Web UI and the server, then pack the Electron shell up to `out/release/electron/win-unpacked` (no installer, no zip). |
+| `build\pack-unpacked.cmd` | Build the Web UI, server and portable launcher, then pack the Electron shell up to `out/release/electron/win-unpacked` (portable layout, no installer, no zip). |
 | `tests\run.cmd` | Generate the test fixtures, then run every test suite (offscreen Qt). |
 | `package_release.cmd` | Assemble a portable release under `release/`. |
 
@@ -324,14 +324,20 @@ npm run dist          # NSIS installer
 npm run dist:zip      # portable zip
 ```
 
-`npm run dist` prepares `out/web` and `out/server/output/klogg_server.exe` as application
-resources, then writes `out/release/electron/klogg-<version>-setup.exe`. `npm run dist:zip`
-adds `klogg-<version>-win.zip`. `npm run pack` stops after
-`out/release/electron/win-unpacked`, which is the fastest loop for manual testing: replace
-`resources/web` there and restart.
+`npm run dist` prepares `out/web`, `out/server/output/klogg_server.exe` and the Win32 launcher
+`out/server/output/klogg_launcher.exe` as package inputs, writes the NSIS installer
+`out/release/electron/klogg-<version>-setup.exe`, then adds the portable zip
+`klogg-<version>-x64-win.zip`. `npm run dist:zip` builds only the portable zip. `npm run pack`
+stops after `out/release/electron/win-unpacked`, which is the fastest loop for manual testing:
+replace `runtime/resources/web` there and restart `klogg.exe`.
 
-`build\pack-unpacked.cmd` chains the three steps (Web UI build, server build, `npm run pack`)
-into one command with the same unpacked-only result.
+The portable directory (and the inside of its zip) has exactly three root entries:
+`klogg.exe` (the small native launcher), `runtime/` (the whole Electron runtime, including
+`klogg-desktop.exe`, its DLLs and `resources/`) and `userdata/` (empty in the archive; holds
+all settings, logs and sessions). Replacing `klogg.exe` and `runtime/` upgrades the program
+without touching `userdata/`. `build\pack-unpacked.cmd` chains the steps (Web UI build,
+`klogg_server` + `klogg_launcher` build, `npm run pack`) into one command with the same
+unpacked-only result.
 
 Every `npm run pack` / `dist` prepares the resources first, and preparing them runs a
 server smoke: the copied binary starts on an ephemeral port and has to answer

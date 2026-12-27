@@ -9,10 +9,13 @@
     "start": "electron .",
     "test": "node --test tests/*.test.cjs",
     "build:resources": "node scripts/prepare-resources.cjs",
-    "pack": "npm run build:resources && electron-builder --config electron-builder.yml --win dir --x64",
+    "pack:raw": "npm run build:resources && electron-builder --config electron-builder.yml --win dir --x64",
+    "pack": "npm run pack:raw && node scripts/assemble-portable.cjs",
+    "verify:portable": "node scripts/assemble-portable.cjs --verify",
+    "zip:portable": "electron-builder --config electron-builder.yml --prepackaged ../../../out/release/electron/win-unpacked --win zip --x64",
     "pack:linux": "npm run build:resources && electron-builder --config electron-builder.yml --linux dir --x64",
-    "dist": "npm run build:resources && electron-builder --config electron-builder.yml --win nsis zip --x64",
-    "dist:zip": "npm run build:resources && electron-builder --config electron-builder.yml --win zip --x64",
+    "dist": "npm run build:resources && electron-builder --config electron-builder.yml --win nsis dir --x64 && node scripts/assemble-portable.cjs && npm run zip:portable",
+    "dist:zip": "npm run pack && npm run zip:portable",
     "dist:linux": "npm run build:resources && electron-builder --config electron-builder.yml --linux AppImage --x64"
   },
   "devDependencies": {

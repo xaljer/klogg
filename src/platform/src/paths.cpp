@@ -23,10 +23,13 @@
 #include <cctype>
 #include <cstdlib>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 #if defined( _WIN32 )
 #include <windows.h>
+
+#include <shellapi.h>
 #else
 #include <unistd.h>
 #endif
@@ -215,6 +218,37 @@ std::filesystem::path configurationDir( bool forcePortable )
         return executable;
     }
     return osConfigurationDir();
+}
+
+std::vector<std::string> utf8Arguments( int argc, char* argv[] )
+{
+#if defined( _WIN32 )
+    int wideCount = 0;
+    wchar_t** wideArguments = CommandLineToArgvW( GetCommandLineW(), &wideCount );
+    if ( wideArguments == nullptr ) {
+        return { argv, argv + argc };
+    }
+
+    std::vector<std::string> arguments;
+    arguments.reserve( static_cast<std::size_t>( wideCount ) );
+    for ( int i = 0; i < wideCount; ++i ) {
+        const auto* wide = wideArguments[ i ];
+        const auto size = WideCharToMultiByte( CP_UTF8, 0, wide, -1, nullptr, 0, nullptr, nullptr );
+        if ( size <= 1 ) {
+            arguments.emplace_back();
+            continue;
+        }
+        std::string argument( static_cast<std::size_t>( size ), '\0' );
+        WideCharToMultiByte( CP_UTF8, 0, wide, -1, argument.data(),
+                             static_cast<int>( argument.size() ), nullptr, nullptr );
+        argument.pop_back();
+        arguments.push_back( std::move( argument ) );
+    }
+    LocalFree( wideArguments );
+    return arguments;
+#else
+    return { argv, argv + argc };
+#endif
 }
 
 std::string toGenericString( const std::filesystem::path& path )

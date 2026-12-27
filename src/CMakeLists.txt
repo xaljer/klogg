@@ -12,7 +12,12 @@ add_subdirectory(core)
 add_subdirectory(server)
 
 # L4: product shells. The Qt shell is maintenance mode (qt_legacy); the web and
-# electron shells are npm projects built outside CMake.
+# electron shells are npm projects built outside CMake. The Electron launcher
+# is the exception: it is a tiny Win32 executable the Windows package needs,
+# including in the server-only build that produces the package inputs.
+if(WIN32)
+  add_subdirectory(shell/electron/launcher)
+endif()
 if(NOT KLOGG_BUILD_SERVER_ONLY)
   add_subdirectory(shell)
 endif()

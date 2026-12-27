@@ -12,6 +12,11 @@ const serverSource =
 const webIndex = path.join(repoRoot, 'out', 'web', 'index.html');
 const targetDir = path.join(repoRoot, 'out', 'electron', 'resources', 'server');
 const target = path.join(targetDir, serverExeName);
+const launcherSource =
+  process.env.KLOGG_LAUNCHER_BIN ||
+  path.join(repoRoot, 'out', 'server', 'output', 'klogg_launcher.exe');
+const launcherTargetDir = path.join(repoRoot, 'out', 'electron', 'launcher');
+const launcherTarget = path.join(launcherTargetDir, 'klogg.exe');
 
 if (!fs.existsSync(serverSource)) {
   console.error(`${serverExeName} not found: ${serverSource}`);
@@ -21,6 +26,13 @@ if (!fs.existsSync(serverSource)) {
 if (!fs.existsSync(webIndex)) {
   console.error(`Web UI build not found: ${webIndex}`);
   console.error('Build it with: cd src/shell/web && npm run build');
+  process.exit(1);
+}
+if (process.platform === 'win32' && !fs.existsSync(launcherSource)) {
+  console.error(`portable launcher not found: ${launcherSource}`);
+  console.error(
+    'Build it with: cmake --build out/server --target klogg_server klogg_launcher',
+  );
   process.exit(1);
 }
 
@@ -118,6 +130,14 @@ if (process.platform === 'win32') {
 
 console.log(`target: ${target}`);
 console.log(`web:    ${path.dirname(webIndex)}`);
+
+// The root klogg.exe in the portable package is this launcher, not the
+// Electron executable. Keep a copy under out/electron for the package step.
+if (process.platform === 'win32') {
+  fs.mkdirSync(launcherTargetDir, { recursive: true });
+  fs.copyFileSync(launcherSource, launcherTarget);
+  console.log(`launcher: ${launcherSource}`);
+}
 
 // The binary that is about to ship has to start and answer a search: a stale
 // or broken build otherwise reaches the package and only fails at runtime.

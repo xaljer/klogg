@@ -34,8 +34,11 @@ npm run build
 
 cd ../..
 cmake --preset server
-cmake --build out/server --target klogg_server --parallel 2
+cmake --build out/server --target klogg_server klogg_launcher --parallel 2
 ```
+
+`klogg_launcher` is the small Win32 launcher that becomes the root `klogg.exe` of the
+portable package.
 
 Then:
 
@@ -44,9 +47,9 @@ cd src/shell/electron
 npm ci
 npm test
 npm start          # development, uses out/server/output + out/web
-npm run pack       # out/release/electron/win-unpacked
-npm run dist       # NSIS installer
-npm run dist:zip   # portable zip
+npm run pack       # out/release/electron/win-unpacked (portable layout)
+npm run dist       # NSIS installer + portable zip
+npm run dist:zip   # portable zip only
 ```
 
 `KLOGG_SERVER_BIN` selects a different server executable when preparing
@@ -131,10 +134,28 @@ accept `KLOGG_ELECTRON_BIN` to point at a packaged executable.
 It does not include tests, source maps, Qt, build trees, or development
 dependencies. Packages are unsigned.
 
-`npm run dist` builds the NSIS installer (`klogg-<version>-setup.exe`); `npm run dist:zip`
-adds a zip of the unpacked app (`klogg-<version>-win.zip`) that runs without installation -
-unblock it if Windows marks the download as unsafe, then start `klogg.exe` from the
-extracted folder.
+`electron-builder` first produces a standard Electron directory, then
+`scripts/assemble-portable.cjs` arranges it into the portable layout:
+
+```text
+out/release/electron/win-unpacked/
+├─ klogg.exe              # small Win32 launcher (src/shell/electron/launcher)
+├─ runtime/               # Electron runtime: klogg-desktop.exe, DLLs, locales, resources/
+└─ userdata/              # empty in the archive; owned by the user
+```
+
+`npm run dist:zip` archives exactly those three root entries as
+`klogg-<version>-x64-win.zip`, which runs without installation. Unblock it if Windows marks
+the download as unsafe, then start `klogg.exe` from the extracted folder. To upgrade a
+portable copy, quit klogg and replace `klogg.exe` and `runtime/`; `userdata/` is not
+overwritten. `runtime/` can be replaced as a whole because the launcher is the only fixed
+entry point. To move once from an older flat package, keep its `userdata/`, remove the
+Electron files scattered at the old package root, then extract the new package there.
+
+`npm run dist` builds the NSIS installer (`klogg-<version>-setup.exe`) from the raw Electron
+layout; the installer's own layout is unchanged. Make sure `out/electron/launcher/klogg.exe`
+exists (it is copied from `out/server/output/klogg_launcher.exe` by `build:resources`) before
+running `pack` or `dist`.
 
 ### Server smoke
 
@@ -154,8 +175,16 @@ next to the server. Set `KLOGG_VC_RUNTIME_DIR` to an explicit x64
 
 ### User data
 
-Packaged builds keep settings, window state and the server log under a
-`userdata` folder next to the executable, so a copied folder carries its own
-data. Set `KLOGG_DESKTOP_USER_DATA` to override the
-directory. If the executable directory is not writable (for example a Program
-Files install), the app falls back to Electron's per-user data directory.
+Packaged builds keep all mutable data under the root `userdata` folder: Electron's
+settings, window state, logs and Chromium profile, plus the server's `config.toml` and
+`session.toml`. The root launcher sets `KLOGG_DESKTOP_USER_DATA=<root>\userdata` for the
+Electron process (an explicit environment value is left alone), and Electron passes the
+same directory to `klogg_server` with `--user-data`. Set `KLOGG_DESKTOP_USER_DATA` to
+point both processes somewhere else. If the directory is not writable (for example a
+Program Files install), the app falls back to Electron's per-user data directory and the
+server follows the same directory.
+
+On the first server start with `--user-data`, missing `config.toml` / `session.toml`
+documents are copied from the previous per-user location (`%LOCALAPPDATA%\klogg`); an
+existing document in `userdata` is never overwritten. Older portable packages already kept
+their Electron files in `userdata` next to the executable, so that data is reused in place.

@@ -70,6 +70,26 @@ test('passes the temporary folder only when one is configured', () => {
   );
 });
 
+test('passes the shared user data directory to the server', () => {
+  assert.deepEqual(
+    buildServerArgs({ webRoot: 'C:\\web', userDataDir: 'C:\\klogg\\userdata' }),
+    [
+      '--port',
+      '0',
+      '--listen',
+      '127.0.0.1',
+      '--user-data',
+      'C:\\klogg\\userdata',
+      '--web-root',
+      'C:\\web',
+    ],
+  );
+  assert.deepEqual(
+    buildServerArgs({ webRoot: 'C:\\web', userDataDir: '' }),
+    buildServerArgs({ webRoot: 'C:\\web' }),
+  );
+});
+
 test('redacts the bearer token from the server log', () => {
   const args = ['--port', '8080', '--listen', '0.0.0.0', '--token', 'secret', '--web-root', 'C:\\web'];
   const redacted = redactServerArgs(args).join(' ');

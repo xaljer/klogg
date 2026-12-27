@@ -635,18 +635,21 @@ function verifyResources() {
 }
 
 async function startServer() {
+  const userDataDir = app.getPath('userData');
   const options = settings.serverMode
     ? {
         listenAddress: settings.listenAddress,
         port: settings.port,
         token: settings.token,
         tempDir: settings.tempDir,
+        userDataDir,
       }
     : {
         listenAddress: '127.0.0.1',
         port: 0,
         token: settings.token,
         tempDir: settings.tempDir,
+        userDataDir,
       };
 
   logStartup('server-start', settings.serverMode ? 'server' : 'local');

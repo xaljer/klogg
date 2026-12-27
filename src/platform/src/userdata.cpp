@@ -38,6 +38,7 @@ constexpr const char InterimSessionFile[] = "klogg_session.toml";
 struct Registry {
     bool forcePortable = false;
     bool initialized = false;
+    std::filesystem::path explicitDirectory;
     std::filesystem::path directory;
     std::unique_ptr<Settings> config;
     std::unique_ptr<Settings> session;
@@ -73,7 +74,9 @@ void adoptInterimNames( const std::filesystem::path& dir )
 
 void build( Registry& instance )
 {
-    auto directory = paths::configurationDir( instance.forcePortable );
+    auto directory = instance.explicitDirectory.empty()
+                         ? paths::configurationDir( instance.forcePortable )
+                         : instance.explicitDirectory;
 
     std::error_code error;
     std::filesystem::create_directories( directory, error );
@@ -131,7 +134,8 @@ void initialize( bool forcePortable )
     std::lock_guard lock( registryMutex() );
 
     if ( instance.initialized ) {
-        if ( instance.forcePortable != forcePortable ) {
+        if ( instance.forcePortable != forcePortable
+             || !instance.explicitDirectory.empty() ) {
             LOG_WARNING << "User-data location policy changed after the documents were created; "
                         << "keeping " << instance.directory.string();
         }
@@ -141,6 +145,87 @@ void initialize( bool forcePortable )
     instance.forcePortable = forcePortable;
     instance.initialized = true;
     build( instance );
+}
+
+void initializeAt( const std::filesystem::path& directory )
+{
+    auto& instance = registry();
+    std::lock_guard lock( registryMutex() );
+
+    std::error_code error;
+    auto absoluteDirectory = std::filesystem::absolute( directory, error );
+    if ( error ) {
+        absoluteDirectory = directory;
+    }
+
+    if ( instance.initialized ) {
+        if ( instance.explicitDirectory != absoluteDirectory ) {
+            LOG_WARNING << "User-data location policy changed after the documents were created; "
+                        << "keeping " << instance.directory.string();
+        }
+        return;
+    }
+
+    instance.explicitDirectory = std::move( absoluteDirectory );
+    instance.initialized = true;
+    build( instance );
+}
+
+bool adoptLegacyDirectory( const std::filesystem::path& from, const std::filesystem::path& to )
+{
+    if ( from.empty() || to.empty() ) {
+        return false;
+    }
+
+    std::error_code error;
+    if ( std::filesystem::equivalent( from, to, error ) ) {
+        return false;
+    }
+
+    // Only a target without any config/session document is a first run; after
+    // that the target owns its documents even when the user removes one.
+    for ( const auto* name :
+          { fileName( Kind::Config ), fileName( Kind::Session ), InterimConfigFile,
+            InterimSessionFile } ) {
+        if ( std::filesystem::exists( to / name, error ) ) {
+            return false;
+        }
+    }
+
+    if ( !std::filesystem::is_directory( from, error ) ) {
+        return false;
+    }
+
+    std::filesystem::create_directories( to, error );
+    if ( error ) {
+        LOG_WARNING << "Failed to create user-data directory " << to.string() << ": "
+                    << error.message();
+        return false;
+    }
+
+    bool copied = false;
+    for ( const auto* name :
+          { fileName( Kind::Config ), fileName( Kind::Session ), InterimConfigFile,
+            InterimSessionFile } ) {
+        const auto source = from / name;
+        if ( !std::filesystem::is_regular_file( source, error ) ) {
+            continue;
+        }
+        std::error_code copyError;
+        std::filesystem::copy_file( source, to / name, std::filesystem::copy_options::none,
+                                    copyError );
+        if ( copyError ) {
+            LOG_WARNING << "Failed to copy legacy user data " << source.string() << ": "
+                        << copyError.message();
+            continue;
+        }
+        copied = true;
+    }
+
+    if ( copied ) {
+        LOG_INFO << "Copied legacy user data from " << from.string() << " to " << to.string();
+    }
+    return copied;
 }
 
 Settings& store( Kind kind )

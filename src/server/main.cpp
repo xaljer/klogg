@@ -31,6 +31,7 @@
 #include <string>
 #include <system_error>
 #include <thread>
+#include <vector>
 
 #include "klogg/server/server.h"
 #include "klogg/server/temp_root.h"
@@ -65,6 +66,8 @@ void printUsage()
               << "  --root <dir>        only allow opening files under this directory\n"
               << "  --temp-dir <dir>    directory for temporary files (default: user config\n"
               << "                      files/temp_directory, then the system temp folder)\n"
+              << "  --user-data <dir>   directory for config.toml and session.toml (default:\n"
+              << "                      the server's portable or per-user config location)\n"
               << "  --web-root <dir>    serve the built web UI from this directory\n"
               << "  --cors              allow any CORS origin (development)\n"
               << "  --max-body <bytes>  request body limit (default 1048576)\n"
@@ -109,28 +112,34 @@ bool parseSize( const std::string& text, std::size_t& value )
     }
 }
 
-std::string takeValue( int& index, int argc, char* argv[], const std::string& option )
+std::string takeValue( std::size_t& index, const std::vector<std::string>& arguments,
+                       const std::string& option )
 {
-    if ( index + 1 >= argc ) {
+    if ( index + 1 >= arguments.size() ) {
         std::cerr << option << " requires a value\n";
         std::exit( 2 );
     }
-    return argv[ ++index ];
+    return arguments[ ++index ];
 }
 
 } // namespace
 
 int main( int argc, char* argv[] )
 {
+    // main() receives argv in the ANSI code page on Windows; re-read it as
+    // UTF-8 so a non-ASCII --user-data or --temp-dir path arrives intact.
+    const auto arguments = platform::paths::utf8Arguments( argc, argv );
+
     klogg::server::ServerOptions options;
     std::string tempDirArgument;
+    std::string userDataArgument;
 
     if ( const auto* token = std::getenv( "KLOGG_SERVER_TOKEN" ); token != nullptr ) {
         options.token = token;
     }
 
-    for ( int i = 1; i < argc; ++i ) {
-        const std::string argument = argv[ i ];
+    for ( std::size_t i = 1; i < arguments.size(); ++i ) {
+        const std::string argument = arguments[ i ];
         if ( argument == "-h" || argument == "--help" ) {
             printUsage();
             return 0;
@@ -140,7 +149,7 @@ int main( int argc, char* argv[] )
             return 0;
         }
         if ( argument == "--port" ) {
-            const auto value = takeValue( i, argc, argv, argument );
+            const auto value = takeValue( i, arguments, argument );
             if ( !parsePort( value, options.port ) ) {
                 std::cerr << "invalid port: " << value << "\n";
                 return 2;
@@ -156,7 +165,7 @@ int main( int argc, char* argv[] )
             continue;
         }
         if ( argument == "--listen" ) {
-            options.listenAddress = takeValue( i, argc, argv, argument );
+            options.listenAddress = takeValue( i, arguments, argument );
             continue;
         }
         if ( argument.rfind( "--listen=", 0 ) == 0 ) {
@@ -164,7 +173,7 @@ int main( int argc, char* argv[] )
             continue;
         }
         if ( argument == "--token" ) {
-            options.token = takeValue( i, argc, argv, argument );
+            options.token = takeValue( i, arguments, argument );
             continue;
         }
         if ( argument.rfind( "--token=", 0 ) == 0 ) {
@@ -172,27 +181,36 @@ int main( int argc, char* argv[] )
             continue;
         }
         if ( argument == "--temp-dir" ) {
-            tempDirArgument = takeValue( i, argc, argv, argument );
+            tempDirArgument = takeValue( i, arguments, argument );
             continue;
         }
         if ( argument.rfind( "--temp-dir=", 0 ) == 0 ) {
             tempDirArgument = argument.substr( 11 );
             continue;
         }
+        if ( argument == "--user-data" ) {
+            userDataArgument = takeValue( i, arguments, argument );
+            continue;
+        }
+        if ( argument.rfind( "--user-data=", 0 ) == 0 ) {
+            userDataArgument = argument.substr( 12 );
+            continue;
+        }
         if ( argument == "--root" ) {
-            options.root = takeValue( i, argc, argv, argument );
+            options.root = platform::paths::pathFromUtf8( takeValue( i, arguments, argument ) );
             continue;
         }
         if ( argument.rfind( "--root=", 0 ) == 0 ) {
-            options.root = argument.substr( 7 );
+            options.root = platform::paths::pathFromUtf8( argument.substr( 7 ) );
             continue;
         }
         if ( argument == "--web-root" ) {
-            options.webRoot = takeValue( i, argc, argv, argument );
+            options.webRoot
+                = platform::paths::pathFromUtf8( takeValue( i, arguments, argument ) );
             continue;
         }
         if ( argument.rfind( "--web-root=", 0 ) == 0 ) {
-            options.webRoot = argument.substr( 11 );
+            options.webRoot = platform::paths::pathFromUtf8( argument.substr( 11 ) );
             continue;
         }
         if ( argument == "--cors" ) {
@@ -200,7 +218,7 @@ int main( int argc, char* argv[] )
             continue;
         }
         if ( argument == "--max-body" ) {
-            const auto value = takeValue( i, argc, argv, argument );
+            const auto value = takeValue( i, arguments, argument );
             if ( !parseSize( value, options.maxBodyBytes ) ) {
                 std::cerr << "invalid max body size: " << value << "\n";
                 return 2;
@@ -226,7 +244,17 @@ int main( int argc, char* argv[] )
     std::signal( SIGTERM, onSignal );
 #endif
 
-    platform::userdata::initialize( false );
+    if ( userDataArgument.empty() ) {
+        platform::userdata::initialize( false );
+    }
+    else {
+        const auto userDataDirectory = platform::paths::pathFromUtf8( userDataArgument );
+        // Upgrades from the previous Electron package kept these documents in
+        // the per-user config directory. Import them once into the new location.
+        platform::userdata::adoptLegacyDirectory( platform::paths::configurationDir( false ),
+                                                  userDataDirectory );
+        platform::userdata::initializeAt( userDataDirectory );
+    }
 
     std::error_code tempError;
     const auto systemTempDir = std::filesystem::temp_directory_path( tempError );

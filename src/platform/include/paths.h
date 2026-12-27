@@ -23,6 +23,7 @@
 #include <filesystem>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace platform::paths {
 
@@ -63,6 +64,12 @@ std::string toGenericString( const std::filesystem::path& path );
 // QStandardPaths::findExecutable used to do for bare names.
 // `name` is UTF-8, like every path crossing the API boundary.
 std::filesystem::path findExecutable( const std::string& name );
+
+// The process command line as UTF-8. Windows narrow `argv` uses the ANSI code
+// page, which cannot carry every path a UTF-16 command line accepts, so on
+// Windows the arguments are re-read from the wide command line. On other
+// platforms the original arguments are already the native encoding.
+std::vector<std::string> utf8Arguments( int argc, char* argv[] );
 
 // Comparison key for one file path (UTF-8 in, UTF-8 out): the canonical path
 // when it exists - symlinks and "."/".." resolved - and the absolute lexically

@@ -12,7 +12,7 @@ popd
 if not exist "%ROOT%\out\server\build.ninja" (
   cmake --preset server -S "%ROOT%" || exit /b 1
 )
-cmake --build "%ROOT%\out\server" --target klogg_server || exit /b 1
+cmake --build "%ROOT%\out\server" --target klogg_server klogg_launcher || exit /b 1
 
 pushd "%ROOT%\src\shell\electron" || exit /b 1
 call npm run pack || exit /b 1

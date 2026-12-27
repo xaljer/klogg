@@ -47,6 +47,18 @@ const char* fileName( Kind kind );
 // change is ignored and logged). Legacy-name adoption runs here, once.
 void initialize( bool forcePortable );
 
+// Use `directory` as the user-data directory, overriding the automatic
+// portable-or-OS location policy. The first initialize call wins; later calls
+// are no-ops and log when they ask for a different location.
+void initializeAt( const std::filesystem::path& directory );
+
+// Copies the config/session documents from a legacy location into `directory`
+// when the target has none of them yet. Existing target documents are never
+// overwritten and a missing legacy directory is not an error. Returns true
+// when at least one document was copied.
+bool adoptLegacyDirectory( const std::filesystem::path& from,
+                           const std::filesystem::path& to );
+
 // The process-wide documents; every caller sees the same object.
 Settings& store( Kind kind );
 inline Settings& config()

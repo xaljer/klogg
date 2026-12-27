@@ -1,3 +1,6 @@
+# electron-builder produces the raw Electron package. On Windows,
+# scripts/assemble-portable.cjs then arranges win-unpacked as
+# klogg.exe + runtime/ + userdata/ and the zip target is run on that directory.
 appId: com.github.variar.klogg
 productName: klogg
 asar: true

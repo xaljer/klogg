@@ -107,6 +107,14 @@ jobs:
           name: klogg-electron-appimage-2604
           path: electron-appimages/2604
 
+      - name: Download Electron macOS package
+        continue-on-error: true
+        uses: dawidd6/action-download-artifact@v6
+        with:
+          run_id: ${{ steps.source.outputs.run_id }}
+          name: klogg-electron-macos-arm64
+          path: electron-packages
+
       - name: Display downloaded files
         run: ls -l electron-packages electron-appimages/jammy electron-appimages/2604
 

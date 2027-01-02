@@ -221,6 +221,97 @@ jobs:
           path: out/release/electron/klogg-*-win.zip
           if-no-files-found: error
 
+  electron-macos:
+    name: Electron macOS (${{ matrix.config.arch }})
+    runs-on: ${{ matrix.config.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        config:
+          - arch: arm64
+            runner: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: brew install ragel
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            src/shell/web/package-lock.json
+            src/shell/electron/package-lock.json
+
+      - uses: ./build/ci/actions/klogg-version
+
+      - name: Build Web UI
+        run: |
+          npm ci
+          npm run build
+        working-directory: src/shell/web
+
+      - uses: actions/cache@v4
+        with:
+          path: .cpm_cache
+          key: cpm-desktop-${{ runner.os }}-${{ matrix.config.arch }}-${{ hashFiles('CMakeLists.txt', '3rdparty/CMakeLists.txt') }}
+          restore-keys: |
+            cpm-desktop-${{ runner.os }}-${{ matrix.config.arch }}-
+
+      - name: Configure Qt-free server
+        run: >
+          cmake -S . -B out/server -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DKLOGG_BUILD_SERVER_ONLY=ON
+          -DKLOGG_BUILD_TESTS=OFF
+          -DBUILD_TESTING=OFF
+          -DKLOGG_USE_LTO=OFF
+          -DKLOGG_USE_HYPERSCAN=OFF
+          -DKLOGG_USE_VECTORSCAN=OFF
+          -DKLOGG_USE_SENTRY=OFF
+          -DCPM_SOURCE_CACHE=${{ github.workspace }}/.cpm_cache
+
+      - name: Build Qt-free server
+        run: cmake --build out/server --target klogg_server --parallel 2
+
+      - name: Install desktop dependencies
+        run: npm ci
+        working-directory: src/shell/electron
+
+      - name: Electron app tests
+        run: npm test
+        working-directory: src/shell/electron
+        env:
+          KLOGG_SERVER_BIN: ${{ github.workspace }}/out/server/output/klogg_server
+
+      - name: Prepare Electron resources
+        run: npm run build:resources
+        working-directory: src/shell/electron
+        env:
+          KLOGG_SERVER_BIN: ${{ github.workspace }}/out/server/output/klogg_server
+
+      - name: Stamp package version
+        shell: bash
+        working-directory: src/shell/electron
+        run: npm pkg set "version=$KLOGG_ELECTRON_VERSION"
+
+      - name: Build macOS package
+        run: npx electron-builder --config electron-builder.yml --mac dmg --arm64
+        working-directory: src/shell/electron
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+          ELECTRON_MIRROR: "https://cdn.npmmirror.com/binaries/electron/"
+          ELECTRON_BUILDER_BINARIES_MIRROR: "https://cdn.npmmirror.com/binaries/electron-builder-binaries/"
+
+      - name: Upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: klogg-electron-macos-${{ matrix.config.arch }}
+          path: out/release/electron/*.dmg
+          if-no-files-found: error
+
   # Two glibc baselines from one job: 22.04 for older distributions, 26.04 for
   # current ones. Container images instead of Dockerfiles because this path only
   # needs a compiler, cmake and node - no Qt.

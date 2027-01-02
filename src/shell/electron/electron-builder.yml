@@ -38,6 +38,17 @@ linux:
     - target: AppImage
       arch:
         - x64
+# No signing certificate in CI: the app is ad-hoc signed only, so Gatekeeper
+# still rejects it until the user removes the quarantine attribute.
+mac:
+  icon: ../qt_legacy/app/resources/klogg.icns
+  category: public.app-category.developer-tools
+  identity: null
+  artifactName: klogg-electron-${version}-mac-${arch}.${ext}
+  target:
+    - target: dmg
+      arch:
+        - arm64
 appImage:
   artifactName: klogg-electron-${version}-x86_64.${ext}
 nsis:
